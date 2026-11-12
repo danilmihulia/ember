@@ -1,14 +1,13 @@
-pub fn add(left: u64, right: u64) -> u64 {
-    left + right
-}
+//! Ember DSP — instruments and effects.
+//!
+//! Rules: no heap allocation, locks or I/O inside `process` / `note_on` paths.
+//! Buffers are allocated in constructors only.
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn it_works() {
-        let result = add(2, 2);
-        assert_eq!(result, 4);
-    }
-}
+pub mod effects;
+pub mod env;
+pub mod filter;
+pub mod instruments;
+pub mod kit;
+pub mod osc;
+pub mod sample;
+pub mod util;
