@@ -1,0 +1,32 @@
+[workspace]
+resolver = "2"
+members = ["crates/ember-dsp", "crates/ember-engine", "crates/ember-app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+ember-dsp = { path = "crates/ember-dsp" }
+ember-engine = { path = "crates/ember-engine" }
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = "1"
+hound = "3.5"
+rtrb = "0.4"
+cpal = "0.18"
+
+# Byte efficiency: small, fast release binaries.
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# DSP is unusable unoptimized; keep debug builds fast to run.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2

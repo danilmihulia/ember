@@ -1,0 +1,9 @@
+[package]
+name = "ember-dsp"
+description = "Ember DSP: instruments and effects (no allocation in process paths)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
