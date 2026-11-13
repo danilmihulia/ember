@@ -1,5 +1,6 @@
 //! Ember engine: project model, sequencer, mixer, offline render, realtime audio.
 
+pub mod audio;
 pub mod demo;
 pub mod engine;
 pub mod project;
