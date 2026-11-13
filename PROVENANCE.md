@@ -1,0 +1,53 @@
+# Provenance (clean-room record)
+
+Ember is written from scratch. This file records where every non-trivial idea
+came from, so anyone can verify that no code, samples, artwork or proprietary
+designs from other DAWs (FL Studio, Ableton Live, Logic Pro, GarageBand, etc.)
+were used.
+
+## Rules we follow
+
+1. We never read, decompile or copy source code of commercial DAWs or plugins.
+2. We never ship third-party samples, presets or artwork. All built-in sounds are
+   synthesized by our own code at runtime (`ember-dsp/src/kit.rs`).
+3. Workflow concepts that are industry-wide and not owned by anyone
+   (step sequencer, piano roll, playlist/arrangement, mixer with inserts,
+   sidechain compression) are implemented with our own UI and naming.
+4. Our project format (`.ember`, JSON) is our own. Interchange with other
+   DAWs is via standard formats (WAV now; MIDI planned).
+5. DSP uses classic, publicly documented techniques listed below.
+
+## DSP techniques and their public sources
+
+| Component | Technique | Public source |
+|---|---|---|
+| `filter.rs` Biquad | RBJ biquad formulas (LP, HP, peak, shelves) | R. Bristow-Johnson, "Audio EQ Cookbook" (public document) |
+| `filter.rs` Svf | Trapezoidal / TPT state-variable filter | Published papers and notes by A. Simper; V. Zavalishin, "The Art of VA Filter Design" (free book) |
+| `osc.rs` | PolyBLEP anti-aliased oscillators | V. Välimäki et al., public papers on polynomial band-limited steps |
+| `env.rs` | Linear-attack, exponential decay/release ADSR | Textbook technique |
+| `instruments/bass808.rs` | Sine + pitch envelope + tanh drive + glide | Generic analog-drum synthesis technique; our own parameter design |
+| `kit.rs` hats | Six detuned square oscillators through high-pass | Well-known analog drum-machine principle (documented in public synthesis tutorials); our own code and tuning |
+| `effects/comp.rs` | Feed-forward compressor, soft knee in dB domain | D. Giannoulis, M. Massberg, J. Reiss, "Digital Dynamic Range Compressor Design — A Tutorial and Analysis" (JAES 2012) |
+| `effects/reverb.rs` | Parallel lowpass-feedback combs + series allpasses, with "Freeverb" tunings | Schroeder/Moorer reverberator; "Freeverb" by Jezar at Dreampoint is **public domain** — topology and delay lengths used, code is our own |
+| `effects/delay.rs` | Fractional delay line, filtered feedback, ping-pong | Textbook technique |
+| `effects/limiter.rs` | Lookahead peak limiter with windowed minimum gain | Textbook technique |
+| `effects/sat.rs` | Static waveshapers (tanh, asymmetric, clip, sine fold) + DC blocker | Textbook technique |
+| `engine.rs` | Block rendering split at event offsets (sample-accurate) | Standard audio-engine practice |
+
+## Third-party code (dependencies)
+
+All dependencies are open source under permissive licenses
+(MIT, Apache-2.0, BSD, Zlib, ISC, Unlicense). Checked with `cargo metadata`
+on 2026-11-13: 165 crates, none GPL-only (`self_cell` is
+"Apache-2.0 OR GPL-2.0-only"; we use it under Apache-2.0).
+
+Main ones: `cpal` (audio I/O, Apache-2.0), `egui`/`eframe` (UI, MIT/Apache-2.0),
+`rtrb` (lock-free ring buffer, MIT/Apache-2.0), `hound` (WAV, Apache-2.0),
+`serde`/`serde_json` (MIT/Apache-2.0), `rfd` (file dialogs, MIT).
+The default UI font bundled by egui is under the Ubuntu Font Licence / OFL.
+
+## Patents
+
+The algorithms above are decades-old and widely published. This is not legal
+advice; before a commercial release, have a lawyer review features that resemble
+patented technology (e.g. advanced pitch correction / time-stretching, planned for v0.2).
