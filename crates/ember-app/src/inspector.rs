@@ -1,0 +1,351 @@
+//! Right-hand inspector: instrument parameters for the selected channel,
+//! or the effect chain of the selected mixer track.
+
+use eframe::egui::{self, RichText};
+use ember_dsp::effects::{CompParams, DelayParams, DelaySync, EffectKind, EffectParams, EqParams, LimiterParams, ReverbParams, SatMode, SatParams};
+use ember_dsp::env::AdsrParams;
+use ember_dsp::instruments::{bass808::Bass808Params, drum::DrumParams, synth::SynthParams};
+use ember_dsp::osc::Wave;
+use ember_engine::project::{Instrument, SampleRef};
+
+use crate::app::{EmberApp, Selection};
+use crate::theme;
+use crate::widgets::{param, param_int, param_log, toggle};
+
+pub fn show(app: &mut EmberApp, ui: &mut egui::Ui) {
+    match app.selection {
+        Selection::Channel(id) => channel(app, ui, id),
+        Selection::Track(t) => track(app, ui, t),
+    }
+}
+
+fn heading(ui: &mut egui::Ui, text: &str) {
+    ui.add_space(6.0);
+    ui.label(RichText::new(text).strong().color(theme::ACCENT));
+}
+
+fn channel(app: &mut EmberApp, ui: &mut egui::Ui, id: u32) {
+    let Some(ci) = app.project.channel_index(id) else { return };
+    let mut ch = app.project.channels[ci].clone();
+    let before = format!("{:?}", (&ch.name, &ch.step_key, &ch.pan));
+    heading(ui, "Channel");
+    ui.horizontal(|ui| {
+        ui.label("Name");
+        ui.text_edit_singleline(&mut ch.name);
+    });
+    param(ui, "Pan", &mut ch.pan, -1.0..=1.0, "");
+    param_int(ui, "Step key", &mut ch.step_key, 0..=127);
+    let mut changed = format!("{:?}", (&ch.name, &ch.step_key, &ch.pan)) != before;
+
+    let mut load_file = false;
+    match &mut ch.instrument {
+        Instrument::Synth(p) => changed |= synth_ui(ui, p),
+        Instrument::Bass808(p) => changed |= bass_ui(ui, p),
+        Instrument::Drum(d) => {
+            heading(ui, "Ember Drum (sampler)");
+            ui.horizontal(|ui| {
+                ui.label("Sound");
+                let mut pick: Option<SampleRef> = None;
+                egui::ComboBox::from_id_salt("sample").selected_text(d.sample.label()).show_ui(ui, |ui| {
+                    for n in ember_dsp::kit::BUILTIN {
+                        if ui.selectable_label(d.sample == SampleRef::Builtin(n.into()), n).clicked() {
+                            pick = Some(SampleRef::Builtin(n.into()));
+                        }
+                    }
+                });
+                if let Some(s) = pick {
+                    d.sample = s;
+                    d.data = None;
+                    changed = true;
+                }
+                if ui.button("Load WAV…").clicked() {
+                    load_file = true;
+                }
+            });
+            changed |= drum_ui(ui, &mut d.params);
+        }
+    }
+    if load_file {
+        if let Some(path) = rfd::FileDialog::new().add_filter("Audio", &["wav", "wave"]).pick_file() {
+            match ember_engine::wav::read_wav(&path) {
+                Ok(data) => {
+                    if let Instrument::Drum(d) = &mut ch.instrument {
+                        d.sample = SampleRef::File(path.clone());
+                        d.data = Some(std::sync::Arc::new(data));
+                    }
+                    if ch.name.is_empty() || ember_dsp::kit::BUILTIN.iter().any(|b| ch.name.replace(' ', "_") == *b) {
+                        ch.name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                    }
+                    changed = true;
+                    app.status = format!("Loaded {}", path.display());
+                }
+                Err(e) => app.status = format!("Could not load sample: {e}"),
+            }
+        }
+    }
+    if changed {
+        app.edit(1000 + id as u64, |p| {
+            if let Some(i) = p.channel_index(id) {
+                p.channels[i] = ch;
+                p.resolve_samples();
+            }
+        });
+    }
+}
+
+fn wave_combo(ui: &mut egui::Ui, id: &str, w: &mut Wave) -> bool {
+    let before = *w;
+    egui::ComboBox::from_id_salt(id).selected_text(w.name()).width(90.0).show_ui(ui, |ui| {
+        for x in Wave::ALL {
+            ui.selectable_value(w, x, x.name());
+        }
+    });
+    *w != before
+}
+
+fn adsr_ui(ui: &mut egui::Ui, label: &str, e: &mut AdsrParams) -> bool {
+    ui.label(RichText::new(label).color(theme::TEXT_DIM));
+    let mut c = false;
+    c |= param_log(ui, "Attack", &mut e.attack, 0.1..=4000.0, " ms");
+    c |= param_log(ui, "Decay", &mut e.decay, 1.0..=8000.0, " ms");
+    c |= param(ui, "Sustain", &mut e.sustain, 0.0..=1.0, "");
+    c |= param_log(ui, "Release", &mut e.release, 1.0..=8000.0, " ms");
+    c
+}
+
+fn synth_ui(ui: &mut egui::Ui, p: &mut SynthParams) -> bool {
+    let mut c = false;
+    heading(ui, "Ember Synth");
+    ui.horizontal(|ui| {
+        ui.label("Osc 1");
+        c |= wave_combo(ui, "osc1", &mut p.osc1);
+        ui.label("Osc 2");
+        c |= wave_combo(ui, "osc2", &mut p.osc2);
+    });
+    c |= param(ui, "Osc 2 semi", &mut p.osc2_semi, -24.0..=24.0, " st");
+    c |= param(ui, "Osc 2 fine", &mut p.osc2_fine, -100.0..=100.0, " ct");
+    c |= param(ui, "Osc mix", &mut p.osc_mix, 0.0..=1.0, "");
+    c |= param_int(ui, "Unison", &mut p.unison, 1..=5);
+    c |= param(ui, "Detune", &mut p.detune, 0.0..=60.0, " ct");
+    heading(ui, "Filter");
+    c |= param_log(ui, "Cutoff", &mut p.cutoff, 40.0..=18000.0, " Hz");
+    c |= param(ui, "Resonance", &mut p.resonance, 0.0..=1.0, "");
+    c |= param(ui, "Env amount", &mut p.env_amount, -4.0..=6.0, " oct");
+    c |= param(ui, "Key track", &mut p.key_track, 0.0..=1.0, "");
+    c |= adsr_ui(ui, "Filter envelope", &mut p.filter_env);
+    heading(ui, "Amp");
+    c |= adsr_ui(ui, "Amp envelope", &mut p.amp_env);
+    c |= toggle(ui, "Mono / legato", &mut p.mono);
+    c |= param_log(ui, "Glide", &mut p.glide, 1.0..=1000.0, " ms");
+    c |= param(ui, "Gain", &mut p.gain_db, -36.0..=6.0, " dB");
+    c
+}
+
+fn bass_ui(ui: &mut egui::Ui, p: &mut Bass808Params) -> bool {
+    let mut c = false;
+    heading(ui, "Ember 808");
+    c |= param(ui, "Tune", &mut p.tune, -12.0..=12.0, " st");
+    c |= param(ui, "Punch", &mut p.punch_semis, 0.0..=36.0, " st");
+    c |= param_log(ui, "Punch time", &mut p.punch_ms, 1.0..=200.0, " ms");
+    c |= param_log(ui, "Decay", &mut p.decay, 50.0..=8000.0, " ms");
+    c |= param_log(ui, "Release", &mut p.release, 1.0..=2000.0, " ms");
+    c |= param(ui, "Drive", &mut p.drive, 0.0..=1.0, "");
+    c |= param_log(ui, "Tone", &mut p.tone, 100.0..=18000.0, " Hz");
+    c |= param_log(ui, "Glide", &mut p.glide, 1.0..=1000.0, " ms");
+    c |= toggle(ui, "Glide on overlapping notes", &mut p.legato_glide);
+    c |= param(ui, "Gain", &mut p.gain_db, -36.0..=6.0, " dB");
+    c
+}
+
+fn drum_ui(ui: &mut egui::Ui, p: &mut DrumParams) -> bool {
+    let mut c = false;
+    c |= param(ui, "Gain", &mut p.gain_db, -36.0..=12.0, " dB");
+    c |= param(ui, "Pitch", &mut p.pitch, -24.0..=24.0, " st");
+    c |= toggle(ui, "Follow note pitch", &mut p.key_track);
+    c |= param_int(ui, "Root key", &mut p.root_key, 0..=127);
+    c |= param_log(ui, "Attack", &mut p.attack, 0.0..=200.0, " ms");
+    c |= param(ui, "Length", &mut p.length, 0.01..=1.0, "");
+    c |= param_log(ui, "Fade", &mut p.fade, 1.0..=2000.0, " ms");
+    c |= toggle(ui, "Reverse", &mut p.reverse);
+    c |= param_int(ui, "Choke group", &mut p.choke_group, 0..=8);
+    c
+}
+
+fn track(app: &mut EmberApp, ui: &mut egui::Ui, ti: usize) {
+    let Some(t) = app.project.mixer.get(ti).cloned() else { return };
+    let mut t2 = t.clone();
+    heading(ui, if ti == 0 { "Master" } else { "Mixer track" });
+    ui.horizontal(|ui| {
+        ui.label("Name");
+        ui.text_edit_singleline(&mut t2.name);
+    });
+    let mut changed = t2.name != t.name;
+    let mut structural: Option<Box<dyn FnOnce(&mut ember_engine::project::MixerTrack)>> = None;
+    let n = t2.effects.len();
+    let track_names: Vec<String> = app.project.mixer.iter().enumerate().map(|(i, m)| format!("{i}: {}", m.name)).collect();
+    for i in 0..n {
+        let slot = &mut t2.effects[i];
+        ui.add_space(6.0);
+        egui::Frame::new().fill(theme::SURFACE).corner_radius(4.0).inner_margin(6.0).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(slot.params.kind().name()).strong());
+                let mut on = !slot.bypass;
+                if ui.checkbox(&mut on, "on").changed() {
+                    slot.bypass = !on;
+                    changed = true;
+                }
+                if i > 0 && ui.small_button("Up").clicked() {
+                    structural = Some(Box::new(move |m| m.effects.swap(i, i - 1)));
+                }
+                if i + 1 < n && ui.small_button("Down").clicked() {
+                    structural = Some(Box::new(move |m| m.effects.swap(i, i + 1)));
+                }
+                if ui.small_button("Remove").clicked() {
+                    structural = Some(Box::new(move |m| {
+                        m.effects.remove(i);
+                    }));
+                }
+            });
+            changed |= effect_ui(ui, i, &mut slot.params, &track_names, ti);
+        });
+    }
+    ui.add_space(8.0);
+    let mut add: Option<EffectKind> = None;
+    egui::ComboBox::from_id_salt("add_fx").selected_text("+ Add effect").show_ui(ui, |ui| {
+        for k in EffectKind::ALL {
+            if ui.selectable_label(false, k.name()).clicked() {
+                add = Some(k);
+            }
+        }
+    });
+    if let Some(k) = add {
+        app.checkpoint();
+        app.project.add_effect(ti, k);
+        return;
+    }
+    if let Some(f) = structural {
+        app.checkpoint();
+        f(&mut app.project.mixer[ti]);
+        return;
+    }
+    if changed {
+        app.edit(5000 + ti as u64, move |p| {
+            if let Some(m) = p.mixer.get_mut(ti) {
+                *m = t2;
+            }
+        });
+    }
+}
+
+fn effect_ui(ui: &mut egui::Ui, idx: usize, p: &mut EffectParams, tracks: &[String], this_track: usize) -> bool {
+    let mut c = false;
+    ui.push_id(idx, |ui| match p {
+        EffectParams::Eq(e) => c = eq_ui(ui, e),
+        EffectParams::Comp(e) => c = comp_ui(ui, e, tracks, this_track),
+        EffectParams::Sat(e) => c = sat_ui(ui, e),
+        EffectParams::Reverb(e) => c = reverb_ui(ui, e),
+        EffectParams::Delay(e) => c = delay_ui(ui, e),
+        EffectParams::Limiter(e) => c = limiter_ui(ui, e),
+    });
+    c
+}
+
+fn eq_ui(ui: &mut egui::Ui, e: &mut EqParams) -> bool {
+    let mut c = false;
+    c |= toggle(ui, "High-pass", &mut e.hp_on);
+    c |= param_log(ui, "HP freq", &mut e.hp_freq, 20.0..=2000.0, " Hz");
+    c |= param_log(ui, "Low freq", &mut e.low_freq, 30.0..=500.0, " Hz");
+    c |= param(ui, "Low gain", &mut e.low_gain, -18.0..=18.0, " dB");
+    c |= param_log(ui, "Mid 1 freq", &mut e.mid1_freq, 80.0..=8000.0, " Hz");
+    c |= param(ui, "Mid 1 gain", &mut e.mid1_gain, -18.0..=18.0, " dB");
+    c |= param(ui, "Mid 1 Q", &mut e.mid1_q, 0.2..=8.0, "");
+    c |= param_log(ui, "Mid 2 freq", &mut e.mid2_freq, 200.0..=16000.0, " Hz");
+    c |= param(ui, "Mid 2 gain", &mut e.mid2_gain, -18.0..=18.0, " dB");
+    c |= param(ui, "Mid 2 Q", &mut e.mid2_q, 0.2..=8.0, "");
+    c |= param_log(ui, "High freq", &mut e.high_freq, 1000.0..=18000.0, " Hz");
+    c |= param(ui, "High gain", &mut e.high_gain, -18.0..=18.0, " dB");
+    c
+}
+
+fn comp_ui(ui: &mut egui::Ui, e: &mut CompParams, tracks: &[String], this_track: usize) -> bool {
+    let mut c = false;
+    c |= param(ui, "Threshold", &mut e.threshold, -60.0..=0.0, " dB");
+    c |= param(ui, "Ratio", &mut e.ratio, 1.0..=20.0, ":1");
+    c |= param_log(ui, "Attack", &mut e.attack, 0.1..=200.0, " ms");
+    c |= param_log(ui, "Release", &mut e.release, 5.0..=2000.0, " ms");
+    c |= param(ui, "Knee", &mut e.knee, 0.0..=24.0, " dB");
+    c |= param(ui, "Makeup", &mut e.makeup, 0.0..=24.0, " dB");
+    c |= param(ui, "Mix", &mut e.mix, 0.0..=1.0, "");
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Sidechain").color(theme::TEXT_DIM));
+        let cur = e.sidechain.and_then(|i| tracks.get(i).cloned()).unwrap_or_else(|| "off (self)".into());
+        egui::ComboBox::from_id_salt("sc").selected_text(cur).show_ui(ui, |ui| {
+            if ui.selectable_label(e.sidechain.is_none(), "off (self)").clicked() {
+                e.sidechain = None;
+                c = true;
+            }
+            for (i, name) in tracks.iter().enumerate().skip(1) {
+                if i != this_track && ui.selectable_label(e.sidechain == Some(i), name).clicked() {
+                    e.sidechain = Some(i);
+                    c = true;
+                }
+            }
+        });
+    });
+    c
+}
+
+fn sat_ui(ui: &mut egui::Ui, e: &mut SatParams) -> bool {
+    let mut c = false;
+    let before = e.mode;
+    ui.horizontal(|ui| {
+        for m in SatMode::ALL {
+            ui.selectable_value(&mut e.mode, m, m.name());
+        }
+    });
+    c |= e.mode != before;
+    c |= param(ui, "Drive", &mut e.drive, 0.0..=36.0, " dB");
+    c |= param(ui, "Tone", &mut e.tone, 0.0..=0.95, "");
+    c |= param(ui, "Mix", &mut e.mix, 0.0..=1.0, "");
+    c |= param(ui, "Output", &mut e.output, -24.0..=12.0, " dB");
+    c
+}
+
+fn reverb_ui(ui: &mut egui::Ui, e: &mut ReverbParams) -> bool {
+    let mut c = false;
+    c |= param(ui, "Size", &mut e.size, 0.0..=1.0, "");
+    c |= param(ui, "Damping", &mut e.damping, 0.0..=1.0, "");
+    c |= param(ui, "Width", &mut e.width, 0.0..=1.0, "");
+    c |= param(ui, "Pre-delay", &mut e.predelay, 0.0..=200.0, " ms");
+    c |= param_log(ui, "Low cut", &mut e.low_cut, 20.0..=2000.0, " Hz");
+    c |= param(ui, "Mix", &mut e.mix, 0.0..=1.0, "");
+    c
+}
+
+fn delay_ui(ui: &mut egui::Ui, e: &mut DelayParams) -> bool {
+    let mut c = false;
+    let before = e.sync;
+    ui.horizontal_wrapped(|ui| {
+        for s in DelaySync::ALL {
+            ui.selectable_value(&mut e.sync, s, s.name());
+        }
+    });
+    c |= e.sync != before;
+    if e.sync == DelaySync::Free {
+        c |= param_log(ui, "Time", &mut e.time_ms, 1.0..=3000.0, " ms");
+    }
+    c |= param(ui, "Feedback", &mut e.feedback, 0.0..=0.95, "");
+    c |= toggle(ui, "Ping-pong", &mut e.ping_pong);
+    c |= param_log(ui, "High cut", &mut e.high_cut, 500.0..=20000.0, " Hz");
+    c |= param_log(ui, "Low cut", &mut e.low_cut, 20.0..=2000.0, " Hz");
+    c |= param(ui, "Mix", &mut e.mix, 0.0..=1.0, "");
+    c
+}
+
+fn limiter_ui(ui: &mut egui::Ui, e: &mut LimiterParams) -> bool {
+    let mut c = false;
+    c |= param(ui, "Gain", &mut e.gain, 0.0..=24.0, " dB");
+    c |= param(ui, "Ceiling", &mut e.ceiling, -12.0..=0.0, " dB");
+    c |= param_log(ui, "Release", &mut e.release, 1.0..=1000.0, " ms");
+    c
+}
