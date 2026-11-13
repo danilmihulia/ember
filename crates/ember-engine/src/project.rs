@@ -1,0 +1,378 @@
+//! Project model: everything that is saved to disk.
+//!
+//! Time is measured in ticks: `PPQ` ticks per quarter note,
+//! one sequencer step (1/16 note) = `STEP_TICKS`.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use ember_dsp::effects::{EffectKind, EffectParams};
+use ember_dsp::instruments::{bass808::Bass808Params, drum::DrumParams, synth::SynthParams};
+use ember_dsp::sample::SampleData;
+use serde::{Deserialize, Serialize};
+
+pub const PPQ: u32 = 96;
+pub const STEP_TICKS: u32 = PPQ / 4;
+pub const BAR_TICKS: u32 = PPQ * 4;
+pub const FORMAT_VERSION: u32 = 1;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub enum SampleRef {
+    Builtin(String),
+    File(PathBuf),
+}
+
+impl SampleRef {
+    pub fn label(&self) -> String {
+        match self {
+            SampleRef::Builtin(n) => n.clone(),
+            SampleRef::File(p) => p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DrumInstrument {
+    pub sample: SampleRef,
+    pub params: DrumParams,
+    /// Decoded audio; filled by `Project::resolve_samples`, never saved.
+    #[serde(skip)]
+    pub data: Option<Arc<SampleData>>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum Instrument {
+    Synth(SynthParams),
+    Bass808(Bass808Params),
+    Drum(DrumInstrument),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InstrumentKind {
+    Synth,
+    Bass808,
+    Drum,
+}
+
+impl Instrument {
+    pub fn kind(&self) -> InstrumentKind {
+        match self {
+            Instrument::Synth(_) => InstrumentKind::Synth,
+            Instrument::Bass808(_) => InstrumentKind::Bass808,
+            Instrument::Drum(_) => InstrumentKind::Drum,
+        }
+    }
+
+    pub fn drum(sample: &str) -> Self {
+        Instrument::Drum(DrumInstrument {
+            sample: SampleRef::Builtin(sample.to_string()),
+            params: DrumParams::default(),
+            data: None,
+        })
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Channel {
+    pub id: u32,
+    pub name: String,
+    pub instrument: Instrument,
+    pub volume_db: f32,
+    pub pan: f32,
+    pub mute: bool,
+    pub solo: bool,
+    /// Index into `Project::mixer` (0 = master).
+    pub mixer_track: usize,
+    /// Key used when toggling steps in the step sequencer.
+    pub step_key: u8,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Note {
+    /// Start in ticks, relative to the pattern start.
+    pub start: u32,
+    /// Length in ticks.
+    pub len: u32,
+    pub key: u8,
+    /// 0..1
+    pub vel: f32,
+    /// 808/mono synth: glide into this note.
+    pub slide: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Pattern {
+    pub id: u32,
+    pub name: String,
+    /// Length in 1/16 steps.
+    pub steps: u32,
+    /// Notes per channel id.
+    pub notes: BTreeMap<u32, Vec<Note>>,
+}
+
+impl Pattern {
+    pub fn len_ticks(&self) -> u32 {
+        self.steps.max(1) * STEP_TICKS
+    }
+
+    pub fn notes_for(&self, channel: u32) -> &[Note] {
+        self.notes.get(&channel).map(|v| v.as_slice()).unwrap_or(&[])
+    }
+
+    /// Step-sequencer toggle: adds a one-step note at `step` or removes notes starting there.
+    pub fn toggle_step(&mut self, channel: u32, step: u32, key: u8) {
+        let start = step * STEP_TICKS;
+        let notes = self.notes.entry(channel).or_default();
+        if let Some(i) = notes.iter().position(|n| n.start == start) {
+            notes.retain(|n| n.start != start);
+            let _ = i;
+        } else {
+            notes.push(Note { start, len: STEP_TICKS, key, vel: 0.8, slide: false });
+            notes.sort_by_key(|n| n.start);
+        }
+    }
+
+    pub fn has_step(&self, channel: u32, step: u32) -> bool {
+        let start = step * STEP_TICKS;
+        self.notes_for(channel).iter().any(|n| n.start == start)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Clip {
+    pub pattern: u32,
+    /// Playlist row.
+    pub track: usize,
+    /// Ticks from song start.
+    pub start: u32,
+    /// Ticks; pattern repeats if longer than the pattern.
+    pub len: u32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct FxSlot {
+    pub id: u32,
+    pub bypass: bool,
+    pub params: EffectParams,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct MixerTrack {
+    pub id: u32,
+    pub name: String,
+    pub volume_db: f32,
+    pub pan: f32,
+    pub mute: bool,
+    pub solo: bool,
+    pub effects: Vec<FxSlot>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Project {
+    pub format_version: u32,
+    pub name: String,
+    pub bpm: f32,
+    /// 0..1, delays every second 1/16 step by up to half a step.
+    pub swing: f32,
+    pub channels: Vec<Channel>,
+    pub patterns: Vec<Pattern>,
+    pub playlist: Vec<Clip>,
+    pub playlist_rows: usize,
+    pub mixer: Vec<MixerTrack>,
+    pub next_id: u32,
+}
+
+impl Default for Project {
+    fn default() -> Self {
+        Self::empty()
+    }
+}
+
+impl Project {
+    pub fn empty() -> Self {
+        let mut p = Project {
+            format_version: FORMAT_VERSION,
+            name: "Untitled".into(),
+            bpm: 140.0,
+            swing: 0.0,
+            channels: vec![],
+            patterns: vec![],
+            playlist: vec![],
+            playlist_rows: 8,
+            mixer: vec![],
+            next_id: 1,
+        };
+        p.add_mixer_track("Master");
+        for i in 1..=8 {
+            p.add_mixer_track(&format!("Insert {i}"));
+        }
+        p.add_pattern("Pattern 1");
+        p
+    }
+
+    pub fn alloc_id(&mut self) -> u32 {
+        let id = self.next_id;
+        self.next_id += 1;
+        id
+    }
+
+    pub fn add_mixer_track(&mut self, name: &str) -> usize {
+        let id = self.alloc_id();
+        self.mixer.push(MixerTrack {
+            id,
+            name: name.into(),
+            volume_db: 0.0,
+            pan: 0.0,
+            mute: false,
+            solo: false,
+            effects: vec![],
+        });
+        self.mixer.len() - 1
+    }
+
+    pub fn add_pattern(&mut self, name: &str) -> u32 {
+        let id = self.alloc_id();
+        self.patterns.push(Pattern { id, name: name.into(), steps: 16, notes: BTreeMap::new() });
+        id
+    }
+
+    pub fn add_channel(&mut self, name: &str, instrument: Instrument, mixer_track: usize) -> u32 {
+        let id = self.alloc_id();
+        let step_key = match instrument {
+            Instrument::Bass808(_) => 36,
+            _ => 60,
+        };
+        self.channels.push(Channel {
+            id,
+            name: name.into(),
+            instrument,
+            volume_db: -3.0,
+            pan: 0.0,
+            mute: false,
+            solo: false,
+            mixer_track,
+            step_key,
+        });
+        id
+    }
+
+    pub fn add_effect(&mut self, track: usize, kind: EffectKind) -> u32 {
+        let id = self.alloc_id();
+        if let Some(t) = self.mixer.get_mut(track) {
+            t.effects.push(FxSlot { id, bypass: false, params: kind.default_params() });
+        }
+        id
+    }
+
+    pub fn pattern(&self, id: u32) -> Option<&Pattern> {
+        self.patterns.iter().find(|p| p.id == id)
+    }
+
+    pub fn pattern_mut(&mut self, id: u32) -> Option<&mut Pattern> {
+        self.patterns.iter_mut().find(|p| p.id == id)
+    }
+
+    pub fn channel_index(&self, id: u32) -> Option<usize> {
+        self.channels.iter().position(|c| c.id == id)
+    }
+
+    pub fn remove_channel(&mut self, id: u32) {
+        self.channels.retain(|c| c.id != id);
+        for p in self.patterns.iter_mut() {
+            p.notes.remove(&id);
+        }
+    }
+
+    /// Song length in ticks (end of last clip), at least one bar.
+    pub fn song_len_ticks(&self) -> u32 {
+        self.playlist.iter().map(|c| c.start + c.len).max().unwrap_or(0).max(BAR_TICKS)
+    }
+
+    pub fn ticks_per_second(&self) -> f64 {
+        self.bpm.max(1.0) as f64 * PPQ as f64 / 60.0
+    }
+
+    /// Load audio for every drum channel whose data is missing.
+    /// Returns human-readable errors for samples that failed to load.
+    pub fn resolve_samples(&mut self) -> Vec<String> {
+        let mut errors = vec![];
+        for ch in self.channels.iter_mut() {
+            if let Instrument::Drum(d) = &mut ch.instrument {
+                if d.data.is_some() {
+                    continue;
+                }
+                match load_sample(&d.sample) {
+                    Ok(s) => d.data = Some(Arc::new(s)),
+                    Err(e) => errors.push(format!("{}: {e}", ch.name)),
+                }
+            }
+        }
+        errors
+    }
+
+    pub fn to_json(&self) -> String {
+        serde_json::to_string_pretty(self).expect("project serializes")
+    }
+
+    pub fn from_json(s: &str) -> Result<Self, String> {
+        let mut p: Project = serde_json::from_str(s).map_err(|e| e.to_string())?;
+        if p.format_version > FORMAT_VERSION {
+            return Err(format!("project format v{} is newer than this app (v{FORMAT_VERSION})", p.format_version));
+        }
+        if p.mixer.is_empty() {
+            p.add_mixer_track("Master");
+        }
+        for ch in p.channels.iter_mut() {
+            ch.mixer_track = ch.mixer_track.min(p.mixer.len() - 1);
+        }
+        Ok(p)
+    }
+
+    pub fn save(&self, path: &std::path::Path) -> Result<(), String> {
+        // Write to a temp file then rename, so a crash never leaves a half-written project.
+        let tmp = path.with_extension("ember.tmp");
+        std::fs::write(&tmp, self.to_json()).map_err(|e| e.to_string())?;
+        std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+    }
+
+    pub fn load(path: &std::path::Path) -> Result<Self, String> {
+        let s = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+        let mut p = Self::from_json(&s)?;
+        p.resolve_samples();
+        Ok(p)
+    }
+}
+
+pub fn load_sample(r: &SampleRef) -> Result<SampleData, String> {
+    match r {
+        SampleRef::Builtin(name) => ember_dsp::kit::builtin(name).ok_or_else(|| format!("unknown built-in sound '{name}'")),
+        SampleRef::File(path) => crate::wav::read_wav(path),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_roundtrip_and_samples() {
+        let mut p = Project::empty();
+        let kick = p.add_channel("Kick", Instrument::drum("kick"), 1);
+        let pat = p.patterns[0].id;
+        p.pattern_mut(pat).unwrap().toggle_step(kick, 0, 60);
+        p.pattern_mut(pat).unwrap().toggle_step(kick, 8, 60);
+        p.add_effect(0, EffectKind::Limiter);
+        let s = p.to_json();
+        let mut q = Project::from_json(&s).unwrap();
+        assert!(q.resolve_samples().is_empty());
+        assert_eq!(q.pattern(pat).unwrap().notes_for(kick).len(), 2);
+        assert!(q.pattern(pat).unwrap().has_step(kick, 8));
+        q.pattern_mut(pat).unwrap().toggle_step(kick, 8, 60);
+        assert!(!q.pattern(pat).unwrap().has_step(kick, 8));
+        match &q.channels[0].instrument {
+            Instrument::Drum(d) => assert!(d.data.is_some()),
+            _ => panic!(),
+        }
+    }
+}

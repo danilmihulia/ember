@@ -1,14 +1,10 @@
-pub fn add(left: u64, right: u64) -> u64 {
-    left + right
-}
+//! Ember engine: project model, sequencer, mixer, offline render, realtime audio.
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+pub mod demo;
+pub mod engine;
+pub mod project;
+pub mod render;
+pub mod wav;
 
-    #[test]
-    fn it_works() {
-        let result = add(2, 2);
-        assert_eq!(result, 4);
-    }
-}
+pub use engine::{Engine, PlayMode, TrackMeter};
+pub use project::Project;
