@@ -7,5 +7,5 @@ pub mod project;
 pub mod render;
 pub mod wav;
 
-pub use engine::{Engine, PlayMode, TrackMeter};
+pub use engine::{Engine, PlayMode, TrackMeter, Update};
 pub use project::Project;

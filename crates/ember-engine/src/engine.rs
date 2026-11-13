@@ -97,12 +97,22 @@ impl InstRt {
     }
 }
 
+const MAX_FX_PER_TRACK: usize = 16;
+const MAX_CHANNELS: usize = 512;
+const MAX_TRACKS: usize = 256;
+
 struct ChanRt {
     id: u32,
     inst: InstRt,
     l: Vec<f32>,
     r: Vec<f32>,
     gain: (f32, f32),
+}
+
+impl ChanRt {
+    fn new(ch: &crate::project::Channel, sr: f32) -> Self {
+        ChanRt { id: ch.id, inst: InstRt::new(ch.instrument.kind(), sr), l: vec![0.0; MAX_BLOCK], r: vec![0.0; MAX_BLOCK], gain: fader(ch.volume_db, ch.pan, !ch.mute) }
+    }
 }
 
 struct FxRt {
@@ -113,11 +123,79 @@ struct FxRt {
 struct TrackRt {
     id: u32,
     fx: Vec<FxRt>,
+    /// Second fx vector, swapped with `fx` when the chain changes (no allocation).
+    fx_spare: Vec<FxRt>,
     in_l: Vec<f32>,
     in_r: Vec<f32>,
     out_l: Vec<f32>,
     out_r: Vec<f32>,
     gain: (f32, f32),
+}
+
+impl TrackRt {
+    fn new(t: &crate::project::MixerTrack) -> Self {
+        TrackRt {
+            id: t.id,
+            fx: Vec::with_capacity(MAX_FX_PER_TRACK),
+            fx_spare: Vec::with_capacity(MAX_FX_PER_TRACK),
+            in_l: vec![0.0; MAX_BLOCK],
+            in_r: vec![0.0; MAX_BLOCK],
+            out_l: vec![0.0; MAX_BLOCK],
+            out_r: vec![0.0; MAX_BLOCK],
+            gain: fader(t.volume_db, t.pan, !t.mute),
+        }
+    }
+}
+
+/// A project change prepared OFF the audio thread.
+///
+/// Holds the new snapshot plus pre-built runtime objects for every channel,
+/// effect and mixer track that the engine does not have yet, and pre-sized
+/// "trash" vectors that receive whatever the engine drops. The engine sends
+/// the same box back, so all allocation and freeing happens on the caller's thread.
+pub struct Update {
+    project: Box<Project>,
+    chans: Vec<ChanRt>,
+    fx: Vec<FxRt>,
+    tracks: Vec<TrackRt>,
+    trash_chans: Vec<ChanRt>,
+    trash_fx: Vec<FxRt>,
+    trash_tracks: Vec<TrackRt>,
+}
+
+impl Update {
+    /// `prev` = the snapshot the engine currently runs (the last one sent).
+    pub fn new(next: Project, prev: Option<&Project>, sample_rate: f32) -> Box<Update> {
+        let has_chan = |id: u32, k: InstrumentKind| prev.is_some_and(|p| p.channels.iter().any(|c| c.id == id && c.instrument.kind() == k));
+        let has_fx = |id: u32, k: EffectKind| prev.is_some_and(|p| p.mixer.iter().flat_map(|t| &t.effects).any(|f| f.id == id && f.params.kind() == k));
+        let has_track = |id: u32| prev.is_some_and(|p| p.mixer.iter().any(|t| t.id == id));
+        let chans: Vec<ChanRt> = next.channels.iter().filter(|c| !has_chan(c.id, c.instrument.kind())).map(|c| ChanRt::new(c, sample_rate)).collect();
+        let fx: Vec<FxRt> = next
+            .mixer
+            .iter()
+            .flat_map(|t| &t.effects)
+            .filter(|f| !has_fx(f.id, f.params.kind()))
+            .map(|f| FxRt { id: f.id, fx: EffectRt::new(f.params.kind(), sample_rate) })
+            .collect();
+        let tracks: Vec<TrackRt> = next.mixer.iter().filter(|t| !has_track(t.id)).map(TrackRt::new).collect();
+        let prev_chans = prev.map(|p| p.channels.len()).unwrap_or(0);
+        let prev_fx = prev.map(|p| p.mixer.iter().map(|t| t.effects.len()).sum()).unwrap_or(0);
+        let prev_tracks = prev.map(|p| p.mixer.len()).unwrap_or(0);
+        Box::new(Update {
+            trash_chans: Vec::with_capacity(prev_chans + chans.len()),
+            trash_fx: Vec::with_capacity(prev_fx + fx.len()),
+            trash_tracks: Vec::with_capacity(prev_tracks + tracks.len()),
+            project: Box::new(next),
+            chans,
+            fx,
+            tracks,
+        })
+    }
+
+    /// After the engine applied it: the project that was replaced.
+    pub fn old_project(&self) -> &Project {
+        &self.project
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -153,7 +231,12 @@ pub struct Engine {
     sr: f32,
     project: Box<Project>,
     chans: Vec<ChanRt>,
+    chans_spare: Vec<ChanRt>,
     tracks: Vec<TrackRt>,
+    tracks_spare: Vec<TrackRt>,
+    /// Runtime objects that had to be allocated on the engine thread
+    /// (should stay 0 when updates come through `Update::new`).
+    rt_allocs: u64,
     // Transport
     playing: bool,
     mode: PlayMode,
@@ -175,8 +258,11 @@ impl Engine {
         let mut e = Engine {
             sr: sample_rate,
             project: Box::new(Project::empty()),
-            chans: vec![],
-            tracks: vec![],
+            chans: Vec::with_capacity(MAX_CHANNELS),
+            chans_spare: Vec::with_capacity(MAX_CHANNELS),
+            tracks: Vec::with_capacity(MAX_TRACKS),
+            tracks_spare: Vec::with_capacity(MAX_TRACKS),
+            rt_allocs: 0,
             playing: false,
             mode,
             pos: 0.0,
@@ -185,7 +271,7 @@ impl Engine {
             events: Vec::with_capacity(MAX_EVENTS),
             sc_l: vec![0.0; MAX_BLOCK],
             sc_r: vec![0.0; MAX_BLOCK],
-            meters: vec![],
+            meters: Vec::with_capacity(MAX_TRACKS),
             master_peak: (0.0, 0.0),
         };
         e.set_project(Box::new(project));
@@ -200,62 +286,98 @@ impl Engine {
         &self.project
     }
 
-    /// Swap in a new project snapshot; reuses runtime state (voices, reverb
-    /// tails) for channels/effects whose id and type are unchanged.
-    /// Returns the previous snapshot so the caller can drop it off-thread.
+    /// Convenience for offline use: prepares and applies an update here.
     pub fn set_project(&mut self, project: Box<Project>) -> Box<Project> {
+        let prev = (*self.project).clone();
+        let upd = Update::new(*project, Some(&prev), self.sr);
+        let done = self.apply(upd);
+        done.project
+    }
+
+    /// Number of runtime objects the engine had to allocate itself.
+    pub fn rt_allocs(&self) -> u64 {
+        self.rt_allocs
+    }
+
+    /// Apply a prepared update. Allocation-free when `upd` was prepared against
+    /// the engine's current snapshot. Returns the box (holding the old project
+    /// and all dropped runtime state) so it can be freed off the audio thread.
+    pub fn apply(&mut self, mut upd: Box<Update>) -> Box<Update> {
         let sr = self.sr;
-        // Channels
-        let mut old: Vec<Option<ChanRt>> = std::mem::take(&mut self.chans).into_iter().map(Some).collect();
-        let mut chans = Vec::with_capacity(project.channels.len());
+        std::mem::swap(&mut self.project, &mut upd.project);
+        let project = &*self.project;
+
+        // Channels: reuse by id+kind, else take a prepared one, else allocate.
+        let mut old = std::mem::take(&mut self.chans);
+        let mut next = std::mem::take(&mut self.chans_spare);
+        next.clear();
         for ch in &project.channels {
             let kind = ch.instrument.kind();
-            let reuse = old.iter_mut().find(|o| matches!(o, Some(c) if c.id == ch.id && c.inst.kind() == kind));
-            let rt = match reuse.and_then(|o| o.take()) {
-                Some(rt) => rt,
-                None => ChanRt { id: ch.id, inst: InstRt::new(kind, sr), l: vec![0.0; MAX_BLOCK], r: vec![0.0; MAX_BLOCK], gain: fader(ch.volume_db, ch.pan, !ch.mute) },
+            let rt = if let Some(i) = old.iter().position(|c| c.id == ch.id && c.inst.kind() == kind) {
+                old.swap_remove(i)
+            } else if let Some(i) = upd.chans.iter().position(|c| c.id == ch.id && c.inst.kind() == kind) {
+                upd.chans.swap_remove(i)
+            } else {
+                self.rt_allocs += 1;
+                ChanRt::new(ch, sr)
             };
-            chans.push(rt);
+            next.push(rt);
         }
-        self.chans = chans;
-        // Mixer tracks
-        let mut old_t: Vec<Option<TrackRt>> = std::mem::take(&mut self.tracks).into_iter().map(Some).collect();
-        let mut tracks = Vec::with_capacity(project.mixer.len());
+        upd.trash_chans.extend(old.drain(..));
+        upd.trash_chans.extend(upd.chans.drain(..));
+        self.chans = next;
+        self.chans_spare = old;
+
+        // Mixer tracks and their effect chains.
+        let mut old_t = std::mem::take(&mut self.tracks);
+        let mut next_t = std::mem::take(&mut self.tracks_spare);
+        next_t.clear();
         for t in &project.mixer {
-            let mut rt = old_t
-                .iter_mut()
-                .find(|o| matches!(o, Some(x) if x.id == t.id))
-                .and_then(|o| o.take())
-                .unwrap_or_else(|| TrackRt {
-                    id: t.id,
-                    fx: vec![],
-                    in_l: vec![0.0; MAX_BLOCK],
-                    in_r: vec![0.0; MAX_BLOCK],
-                    out_l: vec![0.0; MAX_BLOCK],
-                    out_r: vec![0.0; MAX_BLOCK],
-                    gain: fader(t.volume_db, t.pan, !t.mute),
-                });
-            let mut old_fx: Vec<Option<FxRt>> = std::mem::take(&mut rt.fx).into_iter().map(Some).collect();
+            let mut rt = if let Some(i) = old_t.iter().position(|x| x.id == t.id) {
+                old_t.swap_remove(i)
+            } else if let Some(i) = upd.tracks.iter().position(|x| x.id == t.id) {
+                upd.tracks.swap_remove(i)
+            } else {
+                self.rt_allocs += 1;
+                TrackRt::new(t)
+            };
+            let mut old_fx = std::mem::take(&mut rt.fx);
+            let mut new_fx = std::mem::take(&mut rt.fx_spare);
+            new_fx.clear();
             for slot in &t.effects {
                 let kind: EffectKind = slot.params.kind();
-                let fx = old_fx
-                    .iter_mut()
-                    .find(|o| matches!(o, Some(f) if f.id == slot.id && f.fx.kind() == kind))
-                    .and_then(|o| o.take())
-                    .unwrap_or_else(|| FxRt { id: slot.id, fx: EffectRt::new(kind, sr) });
-                rt.fx.push(fx);
+                let fx = if let Some(i) = old_fx.iter().position(|f| f.id == slot.id && f.fx.kind() == kind) {
+                    old_fx.swap_remove(i)
+                } else if let Some(i) = upd.fx.iter().position(|f| f.id == slot.id && f.fx.kind() == kind) {
+                    upd.fx.swap_remove(i)
+                } else {
+                    self.rt_allocs += 1;
+                    FxRt { id: slot.id, fx: EffectRt::new(kind, sr) }
+                };
+                new_fx.push(fx);
             }
-            tracks.push(rt);
+            upd.trash_fx.extend(old_fx.drain(..));
+            rt.fx = new_fx;
+            rt.fx_spare = old_fx;
+            next_t.push(rt);
         }
-        self.tracks = tracks;
+        upd.trash_tracks.extend(old_t.drain(..));
+        upd.trash_tracks.extend(upd.tracks.drain(..));
+        upd.trash_fx.extend(upd.fx.drain(..));
+        self.tracks = next_t;
+        self.tracks_spare = old_t;
         self.meters.resize(project.mixer.len(), TrackMeter::default());
+
         // Keep the play mode valid.
         if let PlayMode::Pattern(id) = self.mode {
             if project.pattern(id).is_none() {
                 self.mode = PlayMode::Pattern(project.patterns.first().map(|p| p.id).unwrap_or(0));
             }
         }
-        std::mem::replace(&mut self.project, project)
+        // Drop pending note-offs for channels that no longer exist.
+        let chans = &self.project.channels;
+        self.pending.retain(|p| chans.iter().any(|c| c.id == p.chan_id));
+        upd
     }
 
     // ---- Transport -------------------------------------------------------

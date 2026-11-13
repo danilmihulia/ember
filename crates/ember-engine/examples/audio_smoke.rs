@@ -15,7 +15,11 @@ fn main() {
     };
     // Exercise the project-swap path while running (still silent: transport stopped).
     for _ in 0..10 {
-        a.send(ember_engine::audio::Command::SetProject(Box::new(p.clone())));
+        let mut q = p.clone();
+        q.add_effect(1, ember_dsp::effects::EffectKind::Reverb);
+        q.add_channel("x", ember_engine::project::Instrument::drum("rim"), 2);
+        q.resolve_samples();
+        a.send_project(q);
         std::thread::sleep(std::time::Duration::from_millis(100));
         a.collect_garbage();
     }

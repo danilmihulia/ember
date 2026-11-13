@@ -76,3 +76,39 @@ fn json_roundtrip_demo() {
     assert_eq!(q.playlist.len(), 3);
     let _ = STEP_TICKS;
 }
+
+#[test]
+fn prepared_update_needs_no_engine_allocation() {
+    use ember_dsp::effects::EffectKind;
+    use ember_engine::Update;
+    let mut p = trap_demo();
+    p.resolve_samples();
+    let mut e = Engine::new(p.clone(), 48000.0);
+    let base = e.rt_allocs();
+    e.set_mode(PlayMode::Song);
+    e.play();
+    let mut l = vec![0.0; 4800];
+    let mut r = vec![0.0; 4800];
+    e.render(&mut l, &mut r);
+    // Add a channel and two effects, remove one channel: all prepared off-thread.
+    let mut q = p.clone();
+    q.add_channel("Perc", Instrument::drum("perc"), 6);
+    q.add_effect(6, EffectKind::Reverb);
+    q.add_effect(1, EffectKind::Delay);
+    let removed = q.channels[1].id;
+    q.remove_channel(removed);
+    q.resolve_samples();
+    let upd = Update::new(q.clone(), Some(&p), 48000.0);
+    let back = e.apply(upd);
+    assert_eq!(e.rt_allocs(), base, "engine allocated runtime objects itself");
+    assert_eq!(back.old_project().channels.len(), p.channels.len());
+    e.render(&mut l, &mut r);
+    assert!(l.iter().all(|x| x.is_finite()));
+    // A stale/mismatched update still works (falls back to allocating).
+    let mut z = q.clone();
+    z.add_effect(2, EffectKind::Sat);
+    let stale = Update::new(z, Some(&p), 48000.0); // diffed against an old snapshot
+    e.apply(stale);
+    e.render(&mut l, &mut r);
+    assert!(l.iter().all(|x| x.is_finite()));
+}

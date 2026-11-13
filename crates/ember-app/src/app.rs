@@ -521,8 +521,11 @@ impl eframe::App for EmberApp {
 
         if self.dirty {
             self.dirty = false;
-            let snap = Box::new(self.project.clone());
-            self.send(Command::SetProject(snap));
+            if let Some(a) = &mut self.audio {
+                if !a.send_project(self.project.clone()) {
+                    self.dirty = true; // queue full: retry next frame
+                }
+            }
         }
         if let Some(a) = &mut self.audio {
             a.collect_garbage();

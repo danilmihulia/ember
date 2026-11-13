@@ -13,7 +13,7 @@ use std::time::Instant;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{BufferSize, FromSample, SampleFormat, SizedSample, StreamConfig};
 
-use crate::engine::{Engine, PlayMode};
+use crate::engine::{Engine, PlayMode, Update};
 use crate::project::Project;
 
 pub const MAX_METER_TRACKS: usize = 64;
@@ -23,7 +23,8 @@ const SCRATCH: usize = 8192;
 const PREFERRED_BUFFER: u32 = 256;
 
 pub enum Command {
-    SetProject(Box<Project>),
+    /// Build with `AudioHandle::send_project` (prepares runtime state off-thread).
+    SetProject(Box<Update>),
     Play,
     Pause,
     Stop,
@@ -81,8 +82,10 @@ impl Shared {
 pub struct AudioHandle {
     _stream: cpal::Stream,
     tx: rtrb::Producer<Command>,
-    garbage: rtrb::Consumer<Box<Project>>,
+    garbage: rtrb::Consumer<Box<Update>>,
     shared: Arc<Shared>,
+    /// Snapshot the engine runs after all queued updates (to diff against).
+    sent: Project,
     pub sample_rate: u32,
     pub buffer_size: Option<u32>,
     pub device_name: String,
@@ -104,7 +107,7 @@ impl AudioHandle {
         for buffer in [BufferSize::Fixed(PREFERRED_BUFFER), BufferSize::Default] {
             let config = StreamConfig { buffer_size: buffer, ..base };
             let (tx, rx) = rtrb::RingBuffer::<Command>::new(CMD_QUEUE);
-            let (gtx, grx) = rtrb::RingBuffer::<Box<Project>>::new(GARBAGE_QUEUE);
+            let (gtx, grx) = rtrb::RingBuffer::<Box<Update>>::new(GARBAGE_QUEUE);
             let shared = Arc::new(Shared::new());
             let engine = Engine::new(project.clone(), sample_rate as f32);
             let built = match format {
@@ -121,7 +124,7 @@ impl AudioHandle {
                         BufferSize::Fixed(n) => Some(n),
                         BufferSize::Default => None,
                     };
-                    return Ok(Self { _stream: stream, tx, garbage: grx, shared, sample_rate, buffer_size, device_name });
+                    return Ok(Self { _stream: stream, tx, garbage: grx, shared, sent: project, sample_rate, buffer_size, device_name });
                 }
                 Err(e) => last_err = e,
             }
@@ -132,6 +135,18 @@ impl AudioHandle {
     /// Queue a command. Returns false if the queue is full (command dropped).
     pub fn send(&mut self, cmd: Command) -> bool {
         self.tx.push(cmd).is_ok()
+    }
+
+    /// Send a new project snapshot. Runtime objects for new channels/effects are
+    /// allocated here (UI thread), never on the audio thread.
+    pub fn send_project(&mut self, project: Project) -> bool {
+        let upd = Update::new(project.clone(), Some(&self.sent), self.sample_rate as f32);
+        if self.tx.push(Command::SetProject(upd)).is_ok() {
+            self.sent = project;
+            true
+        } else {
+            false
+        }
     }
 
     /// Free old project snapshots returned by the audio thread. Call once per UI frame.
@@ -156,7 +171,7 @@ fn build<T>(
     config: &StreamConfig,
     mut engine: Engine,
     mut rx: rtrb::Consumer<Command>,
-    mut garbage: rtrb::Producer<Box<Project>>,
+    mut garbage: rtrb::Producer<Box<Update>>,
     shared: Arc<Shared>,
 ) -> Result<cpal::Stream, String>
 where
@@ -175,7 +190,7 @@ where
                 while let Ok(cmd) = rx.pop() {
                     match cmd {
                         Command::SetProject(p) => {
-                            let old = engine.set_project(p);
+                            let old = engine.apply(p);
                             // If the UI is not draining, leak rather than free here.
                             if let Err(rtrb::PushError::Full(old)) = garbage.push(old) {
                                 std::mem::forget(old);
