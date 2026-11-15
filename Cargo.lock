@@ -619,6 +619,7 @@ dependencies = [
  "ember-dsp",
  "ember-engine",
  "rfd",
+ "serde_json",
 ]
 
 [[package]]

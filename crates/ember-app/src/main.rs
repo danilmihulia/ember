@@ -12,6 +12,7 @@ mod mixer;
 mod piano;
 mod playlist;
 mod rack;
+mod settings;
 mod theme;
 mod widgets;
 

@@ -112,3 +112,16 @@ fn prepared_update_needs_no_engine_allocation() {
     e.render(&mut l, &mut r);
     assert!(l.iter().all(|x| x.is_finite()));
 }
+
+#[test]
+fn demo_is_sane_at_any_sample_rate() {
+    for sr in [44100u32, 48000, 88200, 96000, 192000] {
+        let r = render(&trap_demo(), PlayMode::Song, 1, 0.5, sr);
+        let peak = r.left.iter().chain(&r.right).fold(0f32, |a, &b| a.max(b.abs()));
+        let rms = (r.left.iter().map(|x| x * x).sum::<f32>() / r.left.len() as f32).sqrt();
+        let secs = r.left.len() as f32 / sr as f32;
+        assert!(peak <= 0.95 && rms > 0.05, "sr {sr}: peak {peak} rms {rms}");
+        assert!((secs - 17.64).abs() < 0.05, "sr {sr}: length {secs}");
+        assert!(r.left.iter().all(|x| x.is_finite()), "sr {sr}");
+    }
+}

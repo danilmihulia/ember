@@ -11,7 +11,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{BufferSize, FromSample, SampleFormat, SizedSample, StreamConfig};
+use cpal::{BufferSize, FromSample, SampleFormat, SizedSample, StreamConfig, SupportedBufferSize};
+use serde::{Deserialize, Serialize};
 
 use crate::engine::{Engine, PlayMode, Update};
 use crate::project::Project;
@@ -32,6 +33,74 @@ pub enum Command {
     Seek(f64),
     LiveNote { channel: u32, key: u8, vel: f32, on: bool },
     Panic,
+    /// Short 440 Hz beep at -12 dBFS to check the output.
+    TestTone,
+}
+
+/// User's audio device choice. `None` = system default. Persisted by the app.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AudioConfig {
+    pub output_device: Option<String>,
+    pub input_device: Option<String>,
+    pub sample_rate: Option<u32>,
+    pub buffer_size: Option<u32>,
+}
+
+#[derive(Clone, Debug)]
+pub struct DeviceInfo {
+    /// Stable id string (pass back in `AudioConfig`).
+    pub id: String,
+    pub name: String,
+    pub is_default: bool,
+    pub channels: u16,
+    pub sample_rates: Vec<u32>,
+    pub buffer_range: Option<(u32, u32)>,
+}
+
+const COMMON_RATES: [u32; 6] = [44100, 48000, 88200, 96000, 176400, 192000];
+
+fn describe(dev: &cpal::Device, default_id: &Option<String>, input: bool) -> Option<DeviceInfo> {
+    let id = dev.id().ok()?.to_string();
+    let name = dev.description().map(|d| d.name().to_string()).unwrap_or_else(|_| id.clone());
+    let ranges: Vec<cpal::SupportedStreamConfigRange> = if input {
+        dev.supported_input_configs().ok()?.collect()
+    } else {
+        dev.supported_output_configs().ok()?.collect()
+    };
+    if ranges.is_empty() {
+        return None;
+    }
+    let mut rates: Vec<u32> = COMMON_RATES.iter().copied().filter(|r| ranges.iter().any(|c| c.min_sample_rate() <= *r && *r <= c.max_sample_rate())).collect();
+    rates.dedup();
+    let channels = ranges.iter().map(|c| c.channels()).max().unwrap_or(2);
+    let buffer_range = ranges.iter().find_map(|c| match c.buffer_size() {
+        SupportedBufferSize::Range { min, max } => Some((*min, *max)),
+        _ => None,
+    });
+    Some(DeviceInfo { is_default: default_id.as_deref() == Some(id.as_str()), id, name, channels, sample_rates: rates, buffer_range })
+}
+
+/// All output devices of the default host.
+pub fn list_outputs() -> Vec<DeviceInfo> {
+    let host = cpal::default_host();
+    let def = host.default_output_device().and_then(|d| d.id().ok()).map(|i| i.to_string());
+    host.output_devices().map(|ds| ds.filter_map(|d| describe(&d, &def, false)).collect()).unwrap_or_default()
+}
+
+/// All input devices (microphones, interfaces) of the default host.
+pub fn list_inputs() -> Vec<DeviceInfo> {
+    let host = cpal::default_host();
+    let def = host.default_input_device().and_then(|d| d.id().ok()).map(|i| i.to_string());
+    host.input_devices().map(|ds| ds.filter_map(|d| describe(&d, &def, true)).collect()).unwrap_or_default()
+}
+
+fn find_device(host: &cpal::Host, id: &str, input: bool) -> Option<cpal::Device> {
+    let parsed: cpal::DeviceId = id.parse().ok()?;
+    let dev = host.device_by_id(&parsed)?;
+    // Make sure it still supports the direction we need.
+    let ok = if input { dev.supported_input_configs().map(|mut c| c.next().is_some()).unwrap_or(false) } else { dev.supported_output_configs().map(|mut c| c.next().is_some()).unwrap_or(false) };
+    ok.then_some(dev)
 }
 
 #[derive(Default)]
@@ -56,6 +125,8 @@ pub struct Shared {
     pub cpu_load: AtomicF32,
     pub callbacks: AtomicU64,
     pub stream_errors: AtomicU64,
+    /// Set when the output device disappeared (unplugged); the app should restart audio.
+    pub device_lost: AtomicBool,
 }
 
 impl Shared {
@@ -67,6 +138,7 @@ impl Shared {
             cpu_load: AtomicF32::default(),
             callbacks: AtomicU64::new(0),
             stream_errors: AtomicU64::new(0),
+            device_lost: AtomicBool::new(false),
         }
     }
 
@@ -89,22 +161,45 @@ pub struct AudioHandle {
     pub sample_rate: u32,
     pub buffer_size: Option<u32>,
     pub device_name: String,
+    /// True when the requested device was missing and the default was used.
+    pub fell_back: bool,
 }
 
 impl AudioHandle {
     /// Open the default output device and start the stream.
     pub fn start(project: Project) -> Result<Self, String> {
+        Self::start_with(project, &AudioConfig::default())
+    }
+
+    /// Open the configured device (falls back to the system default if it is gone).
+    pub fn start_with(project: Project, cfg: &AudioConfig) -> Result<Self, String> {
         let host = cpal::default_host();
-        let device = host.default_output_device().ok_or("no audio output device")?;
-        let device_name = device.id().map(|d| d.to_string()).unwrap_or_else(|_| "default".into());
-        let supported = device.default_output_config().map_err(|e| e.to_string())?;
+        let wanted = cfg.output_device.as_deref().and_then(|id| find_device(&host, id, false));
+        let fell_back = cfg.output_device.is_some() && wanted.is_none();
+        let device = match wanted {
+            Some(d) => d,
+            None => host.default_output_device().ok_or("no audio output device")?,
+        };
+        let device_name = device.description().map(|d| d.name().to_string()).unwrap_or_else(|_| "default".into());
+        let mut supported = device.default_output_config().map_err(|e| e.to_string())?;
+        if let Some(rate) = cfg.sample_rate {
+            if let Ok(ranges) = device.supported_output_configs() {
+                if let Some(r) = ranges
+                    .filter(|r| r.sample_format() == supported.sample_format() && r.channels() == supported.channels())
+                    .find(|r| r.min_sample_rate() <= rate && rate <= r.max_sample_rate())
+                {
+                    supported = r.with_sample_rate(rate);
+                }
+            }
+        }
         let format = supported.sample_format();
         let base: StreamConfig = supported.into();
         let sample_rate = base.sample_rate;
+        let preferred = cfg.buffer_size.unwrap_or(PREFERRED_BUFFER);
 
-        // Try a small fixed buffer for low latency; fall back to the device default.
+        // Try the requested fixed buffer for low latency; fall back to the device default.
         let mut last_err = String::new();
-        for buffer in [BufferSize::Fixed(PREFERRED_BUFFER), BufferSize::Default] {
+        for buffer in [BufferSize::Fixed(preferred), BufferSize::Default] {
             let config = StreamConfig { buffer_size: buffer, ..base };
             let (tx, rx) = rtrb::RingBuffer::<Command>::new(CMD_QUEUE);
             let (gtx, grx) = rtrb::RingBuffer::<Box<Update>>::new(GARBAGE_QUEUE);
@@ -124,7 +219,7 @@ impl AudioHandle {
                         BufferSize::Fixed(n) => Some(n),
                         BufferSize::Default => None,
                     };
-                    return Ok(Self { _stream: stream, tx, garbage: grx, shared, sent: project, sample_rate, buffer_size, device_name });
+                    return Ok(Self { _stream: stream, tx, garbage: grx, shared, sent: project, sample_rate, buffer_size, device_name, fell_back });
                 }
                 Err(e) => last_err = e,
             }
@@ -203,6 +298,7 @@ where
                         Command::Seek(t) => engine.seek(t),
                         Command::LiveNote { channel, key, vel, on } => engine.live_note(channel, key, vel, on),
                         Command::Panic => engine.panic(),
+                        Command::TestTone => engine.test_tone(),
                     }
                 }
                 let frames = data.len() / channels.max(1);
@@ -239,8 +335,11 @@ where
                 }
                 shared.callbacks.fetch_add(1, Ordering::Relaxed);
             },
-            move |_err| {
+            move |err: cpal::Error| {
                 err_shared.stream_errors.fetch_add(1, Ordering::Relaxed);
+                if matches!(err.kind(), cpal::ErrorKind::DeviceNotAvailable) {
+                    err_shared.device_lost.store(true, Ordering::Relaxed);
+                }
             },
             None,
         )

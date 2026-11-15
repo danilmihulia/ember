@@ -250,6 +250,9 @@ pub struct Engine {
     sc_r: Vec<f32>,
     meters: Vec<TrackMeter>,
     master_peak: (f32, f32),
+    /// Remaining samples / phase of the output test tone.
+    tone_left: usize,
+    tone_phase: f32,
 }
 
 impl Engine {
@@ -273,6 +276,8 @@ impl Engine {
             sc_r: vec![0.0; MAX_BLOCK],
             meters: Vec::with_capacity(MAX_TRACKS),
             master_peak: (0.0, 0.0),
+            tone_left: 0,
+            tone_phase: 0.0,
         };
         e.set_project(Box::new(project));
         e
@@ -447,6 +452,11 @@ impl Engine {
                 self.chans[i].inst.note_off(inst, key);
             }
         }
+    }
+
+    /// Half a second of 440 Hz at -12 dBFS on top of the mix (device check).
+    pub fn test_tone(&mut self) {
+        self.tone_left = (self.sr * 0.5) as usize;
     }
 
     pub fn meters(&self) -> &[TrackMeter] {
@@ -714,6 +724,20 @@ impl Engine {
         } else {
             out_l.fill(0.0);
             out_r.fill(0.0);
+        }
+        if self.tone_left > 0 {
+            let step = 440.0 / self.sr;
+            for i in 0..n {
+                if self.tone_left == 0 {
+                    break;
+                }
+                let fade = (self.tone_left as f32 / (self.sr * 0.01)).min(1.0);
+                let v = (self.tone_phase * std::f32::consts::TAU).sin() * 0.25 * fade;
+                out_l[i] += v;
+                out_r[i] += v;
+                self.tone_phase = (self.tone_phase + step).fract();
+                self.tone_left -= 1;
+            }
         }
         // Never hand NaN/inf to the sound card.
         for x in out_l.iter_mut().chain(out_r.iter_mut()) {

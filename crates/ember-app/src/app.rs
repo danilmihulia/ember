@@ -45,6 +45,8 @@ pub struct EmberApp {
     pub meter_disp: Vec<(f32, f32)>,
     pub piano: crate::piano::PianoState,
     pub playlist: crate::playlist::PlaylistState,
+    pub settings: crate::settings::SettingsState,
+    pub audio_config: ember_engine::audio::AudioConfig,
     last_edit: (u64, std::time::Instant),
     preview_offs: Vec<(std::time::Instant, u32, u8)>,
     /// Dev tool: EMBER_SCREENSHOT=<dir> captures every view to PPM and quits.
@@ -61,7 +63,8 @@ impl EmberApp {
             None => (ember_engine::demo::trap_demo(), None, "Demo project loaded — press Space to play".to_string()),
         };
         let errs = project.resolve_samples();
-        let (audio, audio_error) = match AudioHandle::start(project.clone()) {
+        let audio_config = crate::settings::load_audio_config();
+        let (audio, audio_error) = match AudioHandle::start_with(project.clone(), &audio_config) {
             Ok(a) => (Some(a), None),
             Err(e) => (None, Some(e)),
         };
@@ -84,6 +87,8 @@ impl EmberApp {
             meter_disp: vec![],
             piano: Default::default(),
             playlist: Default::default(),
+            settings: Default::default(),
+            audio_config,
             last_edit: (0, std::time::Instant::now()),
             preview_offs: vec![],
             shot: std::env::var_os("EMBER_SCREENSHOT").map(|d| (std::path::PathBuf::from(d), 0, 0)),
@@ -259,6 +264,12 @@ impl EmberApp {
         }
     }
 
+    pub fn open_settings(&mut self) {
+        self.settings.draft = self.audio_config.clone();
+        self.settings.refresh();
+        self.settings.open = true;
+    }
+
     fn shortcuts(&mut self, ctx: &egui::Context) {
         let cmd = Modifiers::COMMAND;
         let typing = ctx.egui_wants_keyboard_input();
@@ -312,6 +323,10 @@ impl EmberApp {
                 ui.separator();
                 if ui.button("Export WAV…").clicked() {
                     self.export();
+                    ui.close();
+                }
+                if ui.button("Audio settings…").clicked() {
+                    self.open_settings();
                     ui.close();
                 }
                 if ui.button("Load demo beat").clicked() {
@@ -398,6 +413,9 @@ impl EmberApp {
             let beat = ((t % BAR_TICKS as f64) / PPQ as f64) as u32 + 1;
             ui.label(RichText::new(format!("{bar:>3}.{beat}")).monospace().color(theme::TEXT));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Audio").on_hover_text("Audio settings: device, sample rate, buffer").clicked() {
+                    self.open_settings();
+                }
                 if let Some(a) = &self.audio {
                     let (l, r, _) = a.shared().meter(0);
                     let (dl, dr) = self.meter_disp.first().copied().unwrap_or((l, r));
@@ -439,10 +457,17 @@ impl EmberApp {
     }
 }
 
+fn name_is_settings(idx: usize, views: &[(View, &str)]) -> bool {
+    views.get(idx).is_some_and(|v| v.1 == "settings")
+}
+
 impl EmberApp {
     fn screenshot_tick(&mut self, ctx: &egui::Context) {
         let Some((dir, idx, frames)) = self.shot.clone() else { return };
-        let views = [(View::Rack, "rack"), (View::Piano, "piano"), (View::Playlist, "playlist"), (View::Mixer, "mixer")];
+        let views = [(View::Rack, "rack"), (View::Piano, "piano"), (View::Playlist, "playlist"), (View::Mixer, "mixer"), (View::Rack, "settings")];
+        if name_is_settings(idx, &views) && frames == 0 {
+            self.open_settings();
+        }
         if idx >= views.len() {
             if frames > 20 {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -487,6 +512,8 @@ impl eframe::App for EmberApp {
         self.shortcuts(&ctx);
         self.update_meters();
         self.release_previews();
+        crate::settings::watch_device(self);
+        crate::settings::window(self, &ctx);
 
         egui::Panel::top("transport").show(ui, |ui| {
             ui.add_space(4.0);
