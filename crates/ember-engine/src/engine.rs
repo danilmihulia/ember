@@ -273,6 +273,10 @@ pub struct Engine {
     inp_l: Vec<f32>,
     inp_r: Vec<f32>,
     inp_len: usize,
+    /// Loudness of the master output (what you hear, before metronome/test tone).
+    loud: ember_dsp::loudness::LoudnessMeter,
+    loud_steps: usize,
+    loud_integrated: f64,
 }
 
 const CLICK_SECS: f32 = 0.03;
@@ -312,6 +316,9 @@ impl Engine {
             inp_l: vec![0.0; MAX_BLOCK],
             inp_r: vec![0.0; MAX_BLOCK],
             inp_len: 0,
+            loud: ember_dsp::loudness::LoudnessMeter::new(sample_rate),
+            loud_steps: 0,
+            loud_integrated: f64::NEG_INFINITY,
         };
         e.set_project(Box::new(project));
         e
@@ -427,11 +434,28 @@ impl Engine {
     // ---- Transport -------------------------------------------------------
 
     pub fn play(&mut self) {
+        if !self.playing {
+            self.reset_loudness();
+        }
         self.playing = true;
+    }
+
+    /// (momentary, short-term, integrated) LUFS and true peak dBTP of the master.
+    pub fn loudness(&self) -> (f64, f64, f64, f32) {
+        (self.loud.momentary, self.loud.short_term, self.loud_integrated, self.loud.true_peak_db())
+    }
+
+    pub fn reset_loudness(&mut self) {
+        self.loud.reset(); // in place, no allocation
+        self.loud_steps = 0;
+        self.loud_integrated = f64::NEG_INFINITY;
     }
 
     /// Start after `bars` bars of metronome clicks (count-in).
     pub fn play_with_count_in(&mut self, bars: u32) {
+        if !self.playing {
+            self.reset_loudness();
+        }
         self.count_in_total = (bars * crate::project::BAR_TICKS) as f64;
         self.count_in = self.count_in_total;
         self.playing = true;
@@ -934,6 +958,13 @@ impl Engine {
         } else {
             out_l.fill(0.0);
             out_r.fill(0.0);
+        }
+        if self.playing {
+            self.loud.process(out_l, out_r);
+            if self.loud.steps() != self.loud_steps {
+                self.loud_steps = self.loud.steps();
+                self.loud_integrated = self.loud.integrated();
+            }
         }
         if self.clicks > 0 || self.click_left > 0 {
             self.mix_clicks(out_l, out_r);

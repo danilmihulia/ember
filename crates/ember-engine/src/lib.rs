@@ -3,6 +3,7 @@
 pub mod audio;
 pub mod demo;
 pub mod engine;
+pub mod mastering;
 pub mod midi;
 pub mod presets;
 pub mod project;

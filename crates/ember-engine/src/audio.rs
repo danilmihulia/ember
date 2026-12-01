@@ -162,6 +162,9 @@ pub struct Shared {
     /// Peak of the live input [l, r] since last read.
     pub input_peak: [AtomicF32; 2],
     pub input_running: AtomicBool,
+    /// Master loudness: momentary, short-term, integrated (LUFS), true peak (dBTP).
+    pub lufs: [AtomicF32; 3],
+    pub true_peak: AtomicF32,
 }
 
 impl Shared {
@@ -183,6 +186,8 @@ impl Shared {
             rec_dropped: AtomicU64::new(0),
             input_peak: Default::default(),
             input_running: AtomicBool::new(false),
+            lufs: Default::default(),
+            true_peak: AtomicF32::default(),
         }
     }
 
@@ -567,6 +572,11 @@ where
                 }
                 // Publish state.
                 shared.playing.store(engine.is_playing(), Ordering::Relaxed);
+                let (m, s, i, tp) = engine.loudness();
+                shared.lufs[0].set(m as f32);
+                shared.lufs[1].set(s as f32);
+                shared.lufs[2].set(i as f32);
+                shared.true_peak.set(tp);
                 shared.pos_ticks.store(engine.position().to_bits(), Ordering::Relaxed);
                 for (i, m) in engine.meters().iter().take(MAX_METER_TRACKS).enumerate() {
                     let slot = &shared.meters[i];

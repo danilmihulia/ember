@@ -473,3 +473,22 @@ fn pitch_edits_are_saved_and_rendered() {
     assert!((mean - 60.0).abs() < 0.15, "rendered pitch {mean}");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn mastering_assistant_hits_the_loudness_target_under_the_ceiling() {
+    use ember_engine::mastering::{assist, Target, CEILING_DBTP};
+    let mut p = trap_demo();
+    p.mixer[0].effects.clear(); // start from the bare mix
+    for target in Target::ALL {
+        let (chain, rep) = assist(&p, target);
+        assert!(chain.len() >= 3);
+        assert!((rep.after_lufs - target.lufs()).abs() < 0.5, "{target:?}: {:.2} LUFS ({rep:?})", rep.after_lufs);
+        assert!(rep.after_tp <= CEILING_DBTP + 0.05, "{target:?}: true peak {:.2}", rep.after_tp);
+        // Applying the chain to the project gives the same result in a normal render.
+        let mut q = p.clone();
+        q.mixer[0].effects = chain.into_iter().enumerate().map(|(i, params)| ember_engine::project::FxSlot { id: 5000 + i as u32, bypass: false, params }).collect();
+        let r = render(&q, PlayMode::Song, 1, 1.0, 48000);
+        let (l, tp) = ember_dsp::loudness::measure(&r.left, &r.right, 48000.0);
+        assert!((l - target.lufs()).abs() < 0.5 && tp <= CEILING_DBTP + 0.05, "{l:.2} LUFS {tp:.2} dBTP");
+    }
+}

@@ -83,6 +83,86 @@ fn audio_clip(app: &mut EmberApp, ui: &mut egui::Ui, id: u32) {
     }
 }
 
+/// Loudness readout + mastering assistant (master track only).
+fn master_panel(app: &mut EmberApp, ui: &mut egui::Ui) {
+    use ember_engine::mastering::{assist, Target};
+    // Finished assistant job?
+    if let Some(rx) = &app.master_job {
+        if let Ok((chain, rep, target)) = rx.try_recv() {
+            app.master_job = None;
+            if !chain.is_empty() {
+                app.checkpoint();
+                let ids: Vec<u32> = chain.iter().map(|_| app.project.alloc_id()).collect();
+                app.project.mixer[0].effects = chain.into_iter().zip(ids).map(|(params, id)| ember_engine::project::FxSlot { id, bypass: false, params }).collect();
+                app.touch();
+            }
+            app.status = format!("Mastered for {}: {:.1} LUFS, true peak {:.1} dBTP", target.name(), rep.after_lufs, rep.after_tp);
+            app.master_report = Some((rep, target));
+        }
+    }
+    egui::Frame::new().fill(theme::SURFACE).corner_radius(4.0).inner_margin(6.0).show(ui, |ui| {
+        ui.label(RichText::new("Loudness").strong());
+        if let Some(a) = &app.audio {
+            let sh = a.shared();
+            let v = |x: f32| if x.is_finite() && x > -70.0 { format!("{x:.1}") } else { "—".into() };
+            egui::Grid::new("lufs_grid").num_columns(4).spacing([10.0, 2.0]).show(ui, |ui| {
+                ui.label(RichText::new("Momentary").small().color(theme::TEXT_DIM));
+                ui.label(RichText::new("Short-term").small().color(theme::TEXT_DIM));
+                ui.label(RichText::new("Integrated").small().color(theme::TEXT_DIM));
+                ui.label(RichText::new("True peak").small().color(theme::TEXT_DIM));
+                ui.end_row();
+                for x in [sh.lufs[0].get(), sh.lufs[1].get(), sh.lufs[2].get()] {
+                    ui.label(RichText::new(format!("{} LUFS", v(x))).monospace());
+                }
+                let tp = sh.true_peak.get();
+                ui.label(RichText::new(format!("{} dBTP", v(tp))).monospace().color(if tp > -1.0 { theme::WARN } else { theme::TEXT }));
+                ui.end_row();
+            });
+            ui.label(RichText::new("Integrated counts from when you press Play. Streaming plays songs at about -14 LUFS.").small().color(theme::TEXT_DIM));
+        }
+        ui.add_space(4.0);
+        ui.label(RichText::new("Mastering assistant").strong());
+        if app.master_job.is_some() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Listening to the whole song and building the master chain…");
+            });
+        } else {
+            ui.horizontal_wrapped(|ui| {
+                for t in Target::ALL {
+                    if ui.button(t.name()).on_hover_text("Replaces the master effects with EQ + glue compressor + (clipper) + limiter, tuned to this loudness. Undo: Cmd+Z").clicked() {
+                        let mut p = app.project.clone();
+                        p.resolve_samples();
+                        let (tx, rx) = std::sync::mpsc::channel();
+                        std::thread::spawn(move || {
+                            let (chain, rep) = assist(&p, t);
+                            let _ = tx.send((chain, rep, t));
+                        });
+                        app.master_job = Some(rx);
+                    }
+                }
+            });
+        }
+        if let Some((r, t)) = &app.master_report {
+            ui.label(RichText::new(format!(
+                "{}: {:.1} → {:.1} LUFS, true peak {:.1} → {:.1} dBTP · low {:+.1} dB, high {:+.1} dB",
+                t.name(),
+                r.before_lufs,
+                r.after_lufs,
+                r.before_tp,
+                r.after_tp,
+                r.low_shelf_db,
+                r.high_shelf_db
+            ))
+            .small()
+            .color(theme::GOOD));
+            for n in &r.notes {
+                ui.label(RichText::new(format!("• {n}")).small().color(theme::WARN));
+            }
+        }
+    });
+}
+
 fn heading(ui: &mut egui::Ui, text: &str) {
     ui.add_space(6.0);
     ui.label(RichText::new(text).strong().color(theme::ACCENT));
@@ -244,6 +324,9 @@ fn track(app: &mut EmberApp, ui: &mut egui::Ui, ti: usize) {
         ui.text_edit_singleline(&mut t2.name);
     });
     let mut changed = t2.name != t.name;
+    if ti == 0 {
+        master_panel(app, ui);
+    }
     if ti > 0 {
         ui.add_space(4.0);
         egui::Frame::new().fill(theme::SURFACE).corner_radius(4.0).inner_margin(6.0).show(ui, |ui| {

@@ -53,6 +53,9 @@ pub struct EmberApp {
     pub midi: crate::record::MidiState,
     pub rec: crate::record::AudioRec,
     pub pitch: crate::pitch::PitchState,
+    /// Mastering assistant running in the background, and its last report.
+    pub master_job: Option<std::sync::mpsc::Receiver<(Vec<ember_dsp::effects::EffectParams>, ember_engine::mastering::Report, ember_engine::mastering::Target)>>,
+    pub master_report: Option<(ember_engine::mastering::Report, ember_engine::mastering::Target)>,
     last_edit: (u64, std::time::Instant),
     preview_offs: Vec<(std::time::Instant, u32, u8)>,
     /// Dev tool: EMBER_SCREENSHOT=<dir> captures every view to PPM and quits.
@@ -98,6 +101,8 @@ impl EmberApp {
             midi: Default::default(),
             rec: Default::default(),
             pitch: Default::default(),
+            master_job: None,
+            master_report: None,
             last_edit: (0, std::time::Instant::now()),
             preview_offs: vec![],
             shot: std::env::var_os("EMBER_SCREENSHOT").map(|d| (std::path::PathBuf::from(d), 0, 0)),
@@ -280,7 +285,10 @@ impl EmberApp {
         if let Some(p) = rfd::FileDialog::new().add_filter("WAV", &["wav"]).set_file_name(format!("{}.wav", self.project.name)).save_file() {
             let mode = if self.song_mode { PlayMode::Song } else { PlayMode::Pattern(self.current_pattern) };
             match ember_engine::render::render_to_wav(&self.project, mode, 4, &p) {
-                Ok(r) => self.status = format!("Exported {:.1}s to {}", r.left.len() as f32 / r.sample_rate as f32, p.display()),
+                Ok(r) => {
+                    let (lufs, tp) = ember_dsp::loudness::measure(&r.left, &r.right, r.sample_rate as f32);
+                    self.status = format!("Exported {:.1}s to {} · {lufs:.1} LUFS · true peak {tp:.1} dBTP", r.left.len() as f32 / r.sample_rate as f32, p.display());
+                }
                 Err(e) => self.status = format!("Export failed: {e}"),
             }
         }
@@ -460,6 +468,14 @@ impl EmberApp {
                     let cpu = a.shared().cpu_load.get() * 100.0;
                     let col = if cpu > 70.0 { theme::BAD } else { theme::TEXT_DIM };
                     ui.label(RichText::new(format!("CPU {cpu:>3.0}%")).monospace().color(col));
+                    let sh = a.shared();
+                    let (m, st, i, tp) = (sh.lufs[0].get(), sh.lufs[1].get(), sh.lufs[2].get(), sh.true_peak.get());
+                    let show = |v: f32| if v.is_finite() && v > -70.0 { format!("{v:.1}") } else { "—".into() };
+                    let col = if tp > -1.0 && tp.is_finite() { theme::WARN } else { theme::TEXT_DIM };
+                    ui.label(RichText::new(format!("{} LUFS", show(st))).monospace().color(col)).on_hover_text(format!(
+                        "Loudness of the master (EBU R128)\nMomentary: {} LUFS\nShort-term (3 s): {} LUFS\nIntegrated (since Play): {} LUFS\nTrue peak: {} dBTP\nStreaming services play at about -14 LUFS.",
+                        show(m), show(st), show(i), show(tp)
+                    ));
                     if let Some(ms) = a.latency_ms() {
                         ui.label(RichText::new(format!("{ms:.1} ms")).color(theme::TEXT_DIM));
                     }
@@ -501,7 +517,7 @@ fn name_is_settings(idx: usize, views: &[(View, &str)]) -> bool {
 impl EmberApp {
     fn screenshot_tick(&mut self, ctx: &egui::Context) {
         let Some((dir, idx, frames)) = self.shot.clone() else { return };
-        let views = [(View::Rack, "rack"), (View::Piano, "piano"), (View::Playlist, "playlist"), (View::Mixer, "mixer"), (View::Pitch, "pitch"), (View::Rack, "settings")];
+        let views = [(View::Rack, "rack"), (View::Piano, "piano"), (View::Playlist, "playlist"), (View::Mixer, "mixer"), (View::Mixer, "master"), (View::Pitch, "pitch"), (View::Rack, "settings")];
         if name_is_settings(idx, &views) && frames == 0 {
             self.open_settings();
         }
@@ -526,18 +542,22 @@ impl EmberApp {
                     self.selection = Selection::Audio(c.id);
                 }
             }
+            View::Mixer if name == "master" => self.selection = Selection::Track(0),
             View::Mixer => {
                 use ember_dsp::effects::EffectKind;
                 let first_eq = self.project.mixer.iter().position(|t| t.effects.first().is_some_and(|f| f.params.kind() == EffectKind::EmberEq));
                 let tuned = self.project.mixer.iter().position(|t| t.effects.iter().any(|f| f.params.kind() == EffectKind::Tune));
                 self.selection = Selection::Track(first_eq.or(tuned).unwrap_or(4));
                 if first_eq.is_some() && frames == 0 {
-                    // Feed the analyzer without making a sound: master muted, play.
+                    // Feed the analyzer without making a sound: mute the master now
+                    // (its fade-out finishes within one audio block)…
                     self.project.mixer[0].mute = true;
-                    // Send the muted project BEFORE play, so not a single block is heard.
                     if let Some(a) = &mut self.audio {
                         a.send_project(self.project.clone());
                     }
+                }
+                if first_eq.is_some() && frames == 3 {
+                    // …and only then start playback.
                     self.song_mode = false;
                     self.current_pattern = self.project.patterns.iter().find(|p| p.name == "808").map(|p| p.id).unwrap_or(self.current_pattern);
                     self.sync_mode();

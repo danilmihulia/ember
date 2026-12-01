@@ -43,6 +43,9 @@ were used.
 | `presets.rs` | Vocal chains made only of Ember effects | Our own settings |
 | `pitch_edit.rs` Ember Pitch | Offline pitch curve (YIN + median filter), note segmentation, time-preserving PSOLA driven by the curve with window-sum normalisation; per-note shift and flatten | Published YIN and PSOLA methods (above); segmentation rules, flatten and the editor UI are our own |
 | `effects/ember_eq.rs` Ember EQ | RBJ biquads (incl. notch/band-pass), Butterworth cascades for 24/48 dB/oct, dynamic bands (band-pass detector drives band gain), FFT log-band analyzer published via atomics | Audio EQ Cookbook; Butterworth pole Qs (textbook); dynamic-EQ concept is generic; our own implementation |
+| `loudness.rs` | K-weighting, gated integrated loudness, momentary/short-term, 4x true-peak | ITU-R BS.1770-4 and EBU R128 (public standards); analogue filter parameters for arbitrary rates as widely documented |
+| `mastering.rs` | Measure → EQ/glue/clipper/limiter chain → iterate limiter drive to a LUFS target | Our own algorithm; targets reflect public streaming loudness practice |
+| `effects/limiter.rs` true peak | 4x windowed-sinc peak estimation inside the lookahead detector | Same approach as BS.1770 Annex 2 |
 | `midi.rs` | MIDI 1.0 message parsing, sustain-pedal note holding | MIDI 1.0 specification (public) |
 | `take.rs`, comping | Latency-compensated take placement, split-and-mute comping with short boundary fades | Standard recording practice; our own implementation |
 

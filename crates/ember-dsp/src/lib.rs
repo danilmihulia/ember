@@ -9,6 +9,7 @@ pub mod fft;
 pub mod filter;
 pub mod instruments;
 pub mod kit;
+pub mod loudness;
 pub mod osc;
 pub mod pitch;
 pub mod pitch_edit;
