@@ -132,6 +132,14 @@ fn main() {
         p.add_channel("Melody chop", ember_engine::project::Instrument::Chop(ci), 0);
         p.resolve_samples();
     }
+    // Name the playlist rows after what plays on them.
+    for r in 0..p.playlist_rows {
+        let name = p.playlist.iter().find(|c| c.track == r).and_then(|c| p.pattern(c.pattern)).map(|pt| pt.name.clone())
+            .or_else(|| p.audio_clips.iter().find(|c| c.track == r).map(|c| c.name.trim_end_matches(char::is_numeric).trim().trim_end_matches("take").trim().to_string()));
+        if let Some(n) = name {
+            p.row_mut(r).name = n;
+        }
+    }
     // Shared reverb bus fed by the vocal and the melody.
     let bus = p.add_reverb_bus(Some(7));
     p.set_send(5, bus, -14.0);

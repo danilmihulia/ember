@@ -167,6 +167,15 @@ pub struct Clip {
     pub len: u32,
 }
 
+/// A playlist row: optional name and mute (silences every clip on it).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PlaylistRow {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub mute: bool,
+}
+
 /// Warp settings of an audio clip: follow the project tempo and/or transpose.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ClipWarp {
@@ -378,6 +387,9 @@ pub struct Project {
     pub patterns: Vec<Pattern>,
     pub playlist: Vec<Clip>,
     pub playlist_rows: usize,
+    /// Names and mute state of playlist rows (missing entries = default).
+    #[serde(default)]
+    pub rows: Vec<PlaylistRow>,
     #[serde(default)]
     pub audio_clips: Vec<AudioClip>,
     /// Song-mode loop (start, end) in ticks; `None` = whole song.
@@ -404,6 +416,7 @@ impl Project {
             patterns: vec![],
             playlist: vec![],
             playlist_rows: 8,
+            rows: vec![],
             audio_clips: vec![],
             loop_region: None,
             mixer: vec![],
@@ -415,6 +428,27 @@ impl Project {
         }
         p.add_pattern("Pattern 1");
         p
+    }
+
+    /// True if playlist row `r` is muted.
+    pub fn row_muted(&self, r: usize) -> bool {
+        self.rows.get(r).is_some_and(|x| x.mute)
+    }
+
+    /// Display name of playlist row `r` ("Track 3" when unnamed).
+    pub fn row_name(&self, r: usize) -> String {
+        match self.rows.get(r) {
+            Some(x) if !x.name.trim().is_empty() => x.name.clone(),
+            _ => format!("Track {}", r + 1),
+        }
+    }
+
+    /// Settings of row `r`, created on demand.
+    pub fn row_mut(&mut self, r: usize) -> &mut PlaylistRow {
+        if self.rows.len() <= r {
+            self.rows.resize(r + 1, PlaylistRow::default());
+        }
+        &mut self.rows[r]
     }
 
     pub fn alloc_id(&mut self) -> u32 {

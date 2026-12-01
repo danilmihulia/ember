@@ -701,7 +701,7 @@ impl Engine {
             PlayMode::Song => {
                 for clip in &project.playlist {
                     let (cs, ce) = (clip.start as f64, (clip.start + clip.len) as f64);
-                    if ce <= a || cs >= b + STEP_TICKS as f64 {
+                    if project.row_muted(clip.track) || ce <= a || cs >= b + STEP_TICKS as f64 {
                         continue;
                     }
                     let Some(pat) = project.pattern(clip.pattern) else { continue };
@@ -730,7 +730,7 @@ impl Engine {
         let b = a + n as f64 * ticks_per_sample;
         for clip in &self.project.audio_clips {
             let Some(data) = &clip.data else { continue };
-            if clip.mute {
+            if clip.mute || self.project.row_muted(clip.track) {
                 continue;
             }
             let ti = clip.mixer_track.min(self.tracks.len().saturating_sub(1));

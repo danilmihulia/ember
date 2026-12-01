@@ -19,7 +19,14 @@ use crate::theme;
 
 const ROW_H: f32 = 48.0;
 const LANE_H: f32 = 30.0;
-const HEADER_W: f32 = 70.0;
+const HEADER_W: f32 = 96.0;
+/// Size of the row mute button in the header.
+const MUTE_W: f32 = 16.0;
+
+/// The "M" button of the row whose top is at `y`.
+fn mute_box(grid_x: f32, y: f32) -> Rect {
+    Rect::from_min_size(Pos2::new(grid_x - MUTE_W - 4.0, y + 4.0), egui::vec2(MUTE_W, 14.0))
+}
 const RULER_H: f32 = 18.0;
 const EDGE_PX: f32 = 7.0;
 const PEAK_BLOCK: usize = 256;
@@ -61,11 +68,13 @@ pub struct PlaylistState {
     hover: Option<(usize, u32)>,
     /// Rows whose take lanes are shown.
     pub expanded: std::collections::HashSet<usize>,
+    /// Row whose name is being edited, and the text so far.
+    renaming: Option<(usize, String)>,
 }
 
 impl Default for PlaylistState {
     fn default() -> Self {
-        Self { bar_w: 60.0, drag: Drag::None, peaks: HashMap::new(), hover: None, expanded: Default::default() }
+        Self { bar_w: 60.0, drag: Drag::None, peaks: HashMap::new(), hover: None, expanded: Default::default(), renaming: None }
     }
 }
 
@@ -243,6 +252,8 @@ pub fn show(app: &mut EmberApp, ui: &mut egui::Ui) {
         _ => None,
     };
     let peaks: Vec<Option<Arc<Vec<[f32; 2]>>>> = audio.iter().map(|c| app.playlist.peaks_for(c)).collect();
+    let row_names: Vec<String> = (0..rows).map(|r| app.project.row_name(r)).collect();
+    let row_muted: Vec<bool> = (0..rows).map(|r| app.project.row_muted(r)).collect();
 
     egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
         let (rect, resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
@@ -297,7 +308,16 @@ pub fn show(app: &mut EmberApp, ui: &mut egui::Ui) {
         for r in 0..rows {
             let y = gy + row_off[r];
             p.line_segment([Pos2::new(o.x, y), Pos2::new(rect.right(), y)], Stroke::new(1.0, theme::GRID));
-            p.text(Pos2::new(o.x + 6.0, y + ROW_H / 2.0 - if has_takes[r] { 7.0 } else { 0.0 }), Align2::LEFT_CENTER, format!("Track {}", r + 1), FontId::proportional(11.0), theme::TEXT_DIM);
+            let muted = row_muted[r];
+            let name = p.layout_no_wrap(row_names[r].clone(), FontId::proportional(11.0), if muted { theme::GRID_BAR } else { theme::TEXT_DIM });
+            let name_rect = Rect::from_min_size(Pos2::new(o.x + 6.0, y + ROW_H / 2.0 - if has_takes[r] { 7.0 } else { 0.0 } - name.size().y / 2.0), name.size());
+            p.with_clip_rect(Rect::from_min_max(Pos2::new(o.x, y), Pos2::new(gx - MUTE_W - 6.0, y + ROW_H))).galley(name_rect.min, name, theme::TEXT_DIM);
+            let mb = mute_box(gx, y);
+            p.rect_filled(mb, 3.0, if muted { theme::WARN } else { theme::SURFACE_HI });
+            p.text(mb.center(), Align2::CENTER_CENTER, "M", FontId::proportional(10.0), if muted { Color32::BLACK } else { theme::TEXT_DIM });
+            if muted {
+                p.rect_filled(Rect::from_min_max(Pos2::new(gx, y), Pos2::new(rect.right(), y + ROW_H)), 0.0, Color32::from_black_alpha(60));
+            }
             if has_takes[r] {
                 let open = lanes[r] > 0;
                 p.text(Pos2::new(o.x + 6.0, y + ROW_H / 2.0 + 8.0), Align2::LEFT_CENTER, if open { "Takes -" } else { "Takes +" }, FontId::proportional(10.0), AUDIO_COLOR);
@@ -586,10 +606,16 @@ pub fn show(app: &mut EmberApp, ui: &mut egui::Ui) {
                     }
                 }
             }
-            // Header click on a row with takes: show / hide its lanes.
+            // Header click: M toggles the row mute; on a row with takes,
+            // elsewhere shows / hides its lanes.
             if let Some(pt) = pointer.filter(|pt| pt.x < gx && pt.y >= gy) {
                 let r = to_row(pt.y);
-                if has_takes[r] && !app.playlist.expanded.remove(&r) {
+                if mute_box(gx, gy + row_off[r]).expand(2.0).contains(pt) {
+                    app.checkpoint();
+                    let m = app.project.row_muted(r);
+                    app.project.row_mut(r).mute = !m;
+                    app.touch();
+                } else if has_takes[r] && !app.playlist.expanded.remove(&r) {
                     app.playlist.expanded.insert(r);
                 }
             }
@@ -609,6 +635,32 @@ pub fn show(app: &mut EmberApp, ui: &mut egui::Ui) {
                         }
                     }
                 }
+            }
+        }
+        // Double-click a row name: rename it.
+        if resp.double_clicked() {
+            if let Some(pt) = pointer.filter(|pt| pt.x < gx - MUTE_W - 6.0 && pt.y >= gy) {
+                let r = to_row(pt.y);
+                let cur = app.project.rows.get(r).map(|x| x.name.clone()).unwrap_or_default();
+                app.playlist.renaming = Some((r, cur));
+            }
+        }
+        if let Some((r, mut text)) = app.playlist.renaming.take() {
+            let top = gy + row_off[r.min(rows)];
+            let area = Rect::from_min_size(Pos2::new(o.x + 2.0, top + ROW_H / 2.0 - 10.0), egui::vec2(HEADER_W - MUTE_W - 8.0, 20.0));
+            let e = ui.put(area, egui::TextEdit::singleline(&mut text).hint_text("Name").font(egui::TextStyle::Small));
+            e.request_focus();
+            let done = ui.input(|i| i.key_pressed(egui::Key::Enter)) || e.lost_focus();
+            let cancel = ui.input(|i| i.key_pressed(egui::Key::Escape));
+            if cancel {
+            } else if done {
+                if app.project.rows.get(r).map(|x| x.name.as_str()).unwrap_or("") != text.trim() {
+                    app.checkpoint();
+                    app.project.row_mut(r).name = text.trim().to_string();
+                    app.touch();
+                }
+            } else {
+                app.playlist.renaming = Some((r, text));
             }
         }
         if resp.double_clicked() {

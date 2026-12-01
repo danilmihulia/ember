@@ -797,3 +797,24 @@ fn stems_add_up_to_the_mix_before_the_master() {
     assert!(err < peak * 1e-3, "stems sum differs from the mix by {err} (peak {peak})");
     assert!(ember_engine::render::stem_file_name(&stems[0]).ends_with(".wav"));
 }
+
+#[test]
+fn muted_playlist_row_is_silent_and_saved() {
+    let mut p = trap_demo();
+    let energy = |p: &Project| render(p, PlayMode::Song, 1, 0.0, 48000).left.iter().map(|x| x * x).sum::<f32>();
+    let full = energy(&p);
+    let used: Vec<usize> = p.playlist.iter().map(|c| c.track).collect();
+    for &r in &used {
+        p.row_mut(r).mute = true;
+    }
+    assert!(energy(&p) < full * 1e-6, "all rows muted -> silence");
+    p.row_mut(used[0]).name = "Drums".into();
+    let q = Project::from_json(&p.to_json()).unwrap();
+    assert_eq!(q.row_name(used[0]), "Drums");
+    assert!(q.row_muted(used[0]));
+    assert_eq!(Project::empty().row_name(2), "Track 3");
+    // Unmuting one row brings back only part of the song.
+    p.row_mut(used[0]).mute = false;
+    let part = energy(&p);
+    assert!(part > 0.0 && part <= full * 1.01);
+}
