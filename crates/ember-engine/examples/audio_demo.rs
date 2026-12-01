@@ -107,6 +107,11 @@ fn main() {
         let id = p.alloc_id();
         p.mixer[4].effects.insert(0, ember_engine::project::FxSlot { id, bypass: false, params: EffectParams::EmberEq(e) });
     }
+    // An Ember Wave channel (wavetable synth) with the wobble bass preset.
+    {
+        let w = ember_dsp::instruments::wave::presets().into_iter().find(|(n, _)| *n == "Wobble bass").unwrap().1;
+        p.add_channel("Wave wobble", ember_engine::project::Instrument::Wave(Box::new(w)), 0);
+    }
     let out = dir.join("audio_demo.ember");
     p.save(&out).unwrap();
     let check = render(&p, PlayMode::Song, 1, 0.0, 48000);

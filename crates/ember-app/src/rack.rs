@@ -26,6 +26,9 @@ pub fn add_channel_menu(app: &mut EmberApp, ui: &mut egui::Ui) {
         if ui.button("Synth").clicked() {
             add = Some(("Synth".into(), Instrument::Synth(SynthParams::default())));
         }
+        if ui.button("Ember Wave (wavetable)").clicked() {
+            add = Some(("Wave".into(), Instrument::Wave(Default::default())));
+        }
         if let Some((name, inst)) = add {
             app.checkpoint();
             // Route to the first insert track not used yet, else Insert 1.

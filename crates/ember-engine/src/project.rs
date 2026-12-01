@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use ember_dsp::effects::{EffectKind, EffectParams};
-use ember_dsp::instruments::{bass808::Bass808Params, drum::DrumParams, synth::SynthParams};
+use ember_dsp::instruments::{bass808::Bass808Params, drum::DrumParams, synth::SynthParams, wave::WaveParams};
 use ember_dsp::sample::SampleData;
 use serde::{Deserialize, Serialize};
 
@@ -46,6 +46,8 @@ pub enum Instrument {
     Synth(SynthParams),
     Bass808(Bass808Params),
     Drum(DrumInstrument),
+    /// Ember Wave wavetable synth.
+    Wave(Box<WaveParams>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,6 +55,7 @@ pub enum InstrumentKind {
     Synth,
     Bass808,
     Drum,
+    Wave,
 }
 
 impl Instrument {
@@ -61,6 +64,7 @@ impl Instrument {
             Instrument::Synth(_) => InstrumentKind::Synth,
             Instrument::Bass808(_) => InstrumentKind::Bass808,
             Instrument::Drum(_) => InstrumentKind::Drum,
+            Instrument::Wave(_) => InstrumentKind::Wave,
         }
     }
 

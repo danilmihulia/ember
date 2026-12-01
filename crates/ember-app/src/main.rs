@@ -17,6 +17,7 @@ mod rack;
 mod record;
 mod settings;
 mod theme;
+mod wave_editor;
 mod widgets;
 
 use ember_engine::project::Project;

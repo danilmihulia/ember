@@ -582,3 +582,44 @@ fn transpose_changes_pitch_not_timing_and_is_saved() {
     let q = Project::from_json(&p.to_json()).unwrap();
     assert_eq!(q.audio_clips[0].warp, p.audio_clips[0].warp);
 }
+
+#[test]
+fn wave_synth_plays_in_a_pattern_with_tempo_synced_lfo() {
+    use ember_dsp::instruments::wave::{presets, Lfo, LfoShape, ModDest, ModSlot, ModSource, WaveParams};
+    use ember_engine::project::Note;
+    for bpm in [140.0f32, 95.0] {
+        let mut p = Project::empty();
+        p.bpm = bpm;
+        // LFO 1 (square, 1/8 note) gates the volume.
+        let mut w = WaveParams::default();
+        w.lfo[0] = Lfo { shape: LfoShape::Square, sync: true, beats: 0.5, retrig: true, hz: 1.0 };
+        w.matrix[0] = ModSlot { source: ModSource::Lfo1, dest: ModDest::Volume, amount: 1.0 };
+        w.amp_env.attack = 0.5;
+        let ch = p.add_channel("Wave", Instrument::Wave(Box::new(w)), 0);
+        let pid = p.patterns[0].id;
+        p.pattern_mut(pid).unwrap().notes.entry(ch).or_default().push(Note { start: 0, len: 4 * 96, key: 60, vel: 1.0, slide: false });
+        let q = Project::from_json(&p.to_json()).unwrap();
+        assert!(matches!(q.channels[0].instrument, Instrument::Wave(_)), "saved and loaded");
+        let r = render(&q, PlayMode::Pattern(pid), 1, 0.0, 48000);
+        let win = 240;
+        let env: Vec<f32> = r.left.chunks(win).map(|c| c.iter().fold(0.0f32, |m, v| m.max(v.abs()))).collect();
+        let peak = env.iter().cloned().fold(0.0, f32::max);
+        assert!(peak > 0.05, "plays");
+        let rises: Vec<f32> = (1..env.len()).filter(|&i| env[i - 1] < 0.1 * peak && env[i] >= 0.1 * peak).map(|i| (i * win) as f32 / 48000.0).collect();
+        let eighth = 30.0 / bpm;
+        assert!(rises.len() >= 4, "{bpm}: {rises:?}");
+        for w in rises.windows(2) {
+            assert!((w[1] - w[0] - eighth).abs() < 0.012, "{bpm} BPM: gates every {:?}, want {eighth}", w[1] - w[0]);
+        }
+    }
+    // Every preset survives a save/load round trip.
+    for (name, w) in presets() {
+        let mut p = Project::empty();
+        p.add_channel(name, Instrument::Wave(Box::new(w.clone())), 0);
+        let q = Project::from_json(&p.to_json()).unwrap();
+        match &q.channels[0].instrument {
+            Instrument::Wave(x) => assert_eq!(**x, w, "{name}"),
+            _ => panic!(),
+        }
+    }
+}

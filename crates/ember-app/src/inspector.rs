@@ -259,6 +259,7 @@ fn channel(app: &mut EmberApp, ui: &mut egui::Ui, id: u32) {
     match &mut ch.instrument {
         Instrument::Synth(p) => changed |= synth_ui(ui, p),
         Instrument::Bass808(p) => changed |= bass_ui(ui, p),
+        Instrument::Wave(p) => changed |= crate::wave_editor::show(ui, p, adsr_ui),
         Instrument::Drum(d) => {
             heading(ui, "Ember Drum (sampler)");
             ui.horizontal(|ui| {
