@@ -219,7 +219,7 @@ fn master_panel(app: &mut EmberApp, ui: &mut egui::Ui) {
         }
         if let Some((r, t)) = &app.master_report {
             ui.label(RichText::new(format!(
-                "{}: {:.1} → {:.1} LUFS, true peak {:.1} → {:.1} dBTP · low {:+.1} dB, high {:+.1} dB",
+                "{}: {:.1} -> {:.1} LUFS, true peak {:.1} -> {:.1} dBTP · low {:+.1} dB, high {:+.1} dB",
                 t.name(),
                 r.before_lufs,
                 r.after_lufs,

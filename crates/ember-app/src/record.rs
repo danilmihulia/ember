@@ -369,7 +369,7 @@ fn finish(app: &mut EmberApp, pass: Pass, sr: f64) {
     }
     if let Some(id) = last {
         app.selection = Selection::Audio(id);
-        app.status = format!("Recorded take {take_no} ({secs:.1} s) → {}", dir.display());
+        app.status = format!("Recorded take {take_no} ({secs:.1} s) in {}", dir.display());
     }
     app.touch();
 }
