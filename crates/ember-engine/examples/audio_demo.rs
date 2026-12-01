@@ -118,6 +118,12 @@ fn main() {
         let id = p.alloc_id();
         p.mixer[1].effects.push(ember_engine::project::FxSlot { id, bypass: false, params: ember_dsp::effects::EffectParams::Glitch(g) });
     }
+    // Ember Lo-Fi on the melody bus ("Dusty vinyl").
+    {
+        let l = ember_dsp::effects::lofi::presets().into_iter().find(|(n, _)| *n == "Dusty vinyl").unwrap().1;
+        let id = p.alloc_id();
+        p.mixer[5].effects.push(ember_engine::project::FxSlot { id, bypass: false, params: ember_dsp::effects::EffectParams::LoFi(l) });
+    }
     let out = dir.join("audio_demo.ember");
     p.save(&out).unwrap();
     let check = render(&p, PlayMode::Song, 1, 0.0, 48000);

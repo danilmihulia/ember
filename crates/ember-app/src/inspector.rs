@@ -534,11 +534,52 @@ fn track(app: &mut EmberApp, ui: &mut egui::Ui, ti: usize) {
     }
 }
 
+fn lofi_ui(ui: &mut egui::Ui, p: &mut ember_dsp::effects::LoFiParams) -> bool {
+    use ember_dsp::effects::lofi::{presets, NoiseKind};
+    let mut c = false;
+    ui.horizontal(|ui| {
+        ui.label("Preset");
+        egui::ComboBox::from_id_salt("lofi_preset").selected_text("Load…").width(130.0).show_ui(ui, |ui| {
+            for (name, pp) in presets() {
+                if ui.selectable_label(false, name).clicked() {
+                    *p = pp;
+                    c = true;
+                }
+            }
+        });
+    });
+    c |= param(ui, "Amount", &mut p.amount, 0.0..=1.0, "");
+    ui.label(RichText::new("Noise").color(theme::TEXT_DIM));
+    ui.horizontal(|ui| {
+        for k in NoiseKind::ALL {
+            c |= ui.selectable_value(&mut p.noise_kind, k, k.name()).changed();
+        }
+    });
+    c |= param(ui, "Noise", &mut p.noise, 0.0..=1.0, "");
+    c |= param(ui, "Crackle", &mut p.crackle, 0.0..=1.0, "");
+    c |= toggle(ui, "Noise only while music plays", &mut p.noise_follow);
+    ui.label(RichText::new("Wobble").color(theme::TEXT_DIM));
+    c |= param(ui, "Wow", &mut p.wow, 0.0..=1.0, "");
+    c |= param(ui, "Flutter", &mut p.flutter, 0.0..=1.0, "");
+    ui.label(RichText::new("Tape & digital").color(theme::TEXT_DIM));
+    c |= param(ui, "Drive", &mut p.drive, 0.0..=1.0, "");
+    c |= param(ui, "Dropouts", &mut p.dropout, 0.0..=1.0, "");
+    c |= param(ui, "Bits", &mut p.bits, 2.0..=16.0, "");
+    c |= param_log(ui, "Sample rate", &mut p.rate, 1000.0..=48000.0, " Hz");
+    ui.label(RichText::new("Tone").color(theme::TEXT_DIM));
+    c |= param_log(ui, "Low cut", &mut p.low_cut, 20.0..=1000.0, " Hz");
+    c |= param_log(ui, "High cut", &mut p.high_cut, 1000.0..=20000.0, " Hz");
+    c |= param(ui, "Mix", &mut p.mix, 0.0..=1.0, "");
+    c |= param(ui, "Output", &mut p.output, -18.0..=12.0, " dB");
+    c
+}
+
 fn effect_ui(ui: &mut egui::Ui, idx: usize, p: &mut EffectParams, tracks: &[String], this_track: usize, spectrum: Option<[f32; ember_dsp::effects::ember_eq::SPECTRUM_BINS]>, sr: f32) -> bool {
     let mut c = false;
     ui.push_id(idx, |ui| match p {
         EffectParams::EmberEq(e) => c = crate::eq_editor::show(ui, e, spectrum, sr),
         EffectParams::Glitch(e) => c = crate::glitch_editor::show(ui, e),
+        EffectParams::LoFi(e) => c = lofi_ui(ui, e),
         EffectParams::Eq(e) => c = eq_ui(ui, e),
         EffectParams::Comp(e) => c = comp_ui(ui, e, tracks, this_track),
         EffectParams::Sat(e) => c = sat_ui(ui, e),

@@ -12,6 +12,7 @@ pub mod eq;
 pub mod gate;
 pub mod glitch;
 pub mod limiter;
+pub mod lofi;
 pub mod ott;
 pub mod reverb;
 pub mod sat;
@@ -28,6 +29,7 @@ pub use clean::{Clean, CleanParams};
 pub use deess::{DeEss, DeEssParams};
 pub use gate::{Gate, GateParams};
 pub use glitch::{Glitch, GlitchParams};
+pub use lofi::{LoFi, LoFiParams};
 pub use ott::{Ott, OttParams};
 pub use ember_eq::{BandKind, EmberEq, EmberEqParams, EqBand, SpectrumTap};
 
@@ -46,6 +48,7 @@ pub enum EffectParams {
     Ott(OttParams),
     EmberEq(EmberEqParams),
     Glitch(GlitchParams),
+    LoFi(LoFiParams),
 }
 
 /// Stable discriminant, used to check whether runtime state can be reused.
@@ -64,10 +67,11 @@ pub enum EffectKind {
     Ott,
     EmberEq,
     Glitch,
+    LoFi,
 }
 
 impl EffectKind {
-    pub const ALL: [EffectKind; 13] = [
+    pub const ALL: [EffectKind; 14] = [
         EffectKind::Tune,
         EffectKind::Clean,
         EffectKind::Gate,
@@ -80,6 +84,7 @@ impl EffectKind {
         EffectKind::Reverb,
         EffectKind::Delay,
         EffectKind::Glitch,
+        EffectKind::LoFi,
         EffectKind::Limiter,
     ];
 
@@ -98,6 +103,7 @@ impl EffectKind {
             EffectKind::Ott => "Ember OTT",
             EffectKind::EmberEq => "Ember EQ",
             EffectKind::Glitch => "Ember Glitch",
+            EffectKind::LoFi => "Ember Lo-Fi",
         }
     }
 
@@ -116,6 +122,7 @@ impl EffectKind {
             EffectKind::Ott => EffectParams::Ott(Default::default()),
             EffectKind::EmberEq => EffectParams::EmberEq(Default::default()),
             EffectKind::Glitch => EffectParams::Glitch(Default::default()),
+            EffectKind::LoFi => EffectParams::LoFi(Default::default()),
         }
     }
 }
@@ -136,6 +143,7 @@ impl EffectParams {
             EffectParams::Ott(_) => EffectKind::Ott,
             EffectParams::EmberEq(_) => EffectKind::EmberEq,
             EffectParams::Glitch(_) => EffectKind::Glitch,
+            EffectParams::LoFi(_) => EffectKind::LoFi,
         }
     }
 
@@ -172,6 +180,7 @@ pub enum EffectRt {
     Ott(Ott),
     EmberEq(Box<EmberEq>),
     Glitch(Box<Glitch>),
+    LoFi(Box<LoFi>),
 }
 
 impl EffectRt {
@@ -191,6 +200,7 @@ impl EffectRt {
             EffectKind::Ott => EffectRt::Ott(Ott::new(sr)),
             EffectKind::EmberEq => EffectRt::EmberEq(Box::new(EmberEq::new(sr))),
             EffectKind::Glitch => EffectRt::Glitch(Box::new(Glitch::new(sr))),
+            EffectKind::LoFi => EffectRt::LoFi(Box::new(LoFi::new(sr))),
         }
     }
 
@@ -209,6 +219,7 @@ impl EffectRt {
             EffectRt::Ott(_) => EffectKind::Ott,
             EffectRt::EmberEq(_) => EffectKind::EmberEq,
             EffectRt::Glitch(_) => EffectKind::Glitch,
+            EffectRt::LoFi(_) => EffectKind::LoFi,
         }
     }
 
@@ -257,6 +268,7 @@ impl EffectRt {
             (EffectRt::Ott(e), EffectParams::Ott(p)) => e.process(p, l, r),
             (EffectRt::EmberEq(e), EffectParams::EmberEq(p)) => e.process(p, l, r),
             (EffectRt::Glitch(e), EffectParams::Glitch(p)) => e.process(p, ctx.bpm, ctx.pos_beats, ctx.loop_beats, l, r),
+            (EffectRt::LoFi(e), EffectParams::LoFi(p)) => e.process(p, l, r),
             _ => {} // kind mismatch: engine rebuilds state on next sync
         }
     }
