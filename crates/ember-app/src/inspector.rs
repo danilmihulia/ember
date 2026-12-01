@@ -57,6 +57,7 @@ fn audio_clip(app: &mut EmberApp, ui: &mut egui::Ui, id: u32) {
             }
         });
     });
+    let warp = warp_panel(app, ui, &c);
     ui.add_space(8.0);
     let mut remove = false;
     ui.horizontal(|ui| {
@@ -81,6 +82,79 @@ fn audio_clip(app: &mut EmberApp, ui: &mut egui::Ui, id: u32) {
             }
         });
     }
+    if let Some(w) = warp {
+        app.edit(19000 + id as u64, move |p| p.set_clip_warp(id, w));
+    }
+}
+
+/// Warp: fit the clip to the project tempo, transpose. Returns new settings if changed.
+fn warp_panel(app: &mut EmberApp, ui: &mut egui::Ui, c: &ember_engine::project::AudioClip) -> Option<ember_engine::project::ClipWarp> {
+    use ember_dsp::warp::{detect_bpm, WarpMode};
+    ui.add_space(6.0);
+    ui.label(RichText::new("Warp").strong());
+    let mut w = c.warp;
+    let detect = |c: &ember_engine::project::AudioClip| c.source.as_ref().and_then(|s| detect_bpm(s));
+    let mut msg = None;
+    if toggle(ui, "Follow project tempo", &mut w.on) && w.on && w.source_bpm <= 0.0 {
+        match detect(c) {
+            Some(b) => w.source_bpm = b,
+            None => {
+                w.on = false;
+                msg = Some("No clear beat found: type the clip's BPM, then switch Warp on.".to_string());
+            }
+        }
+    }
+    ui.horizontal(|ui| {
+        ui.label("Clip BPM");
+        ui.add(egui::DragValue::new(&mut w.source_bpm).range(0.0..=300.0).speed(0.05).max_decimals(2));
+        if ui.button("Detect").on_hover_text("Find the tempo of the audio").clicked() {
+            match detect(c) {
+                Some(b) => w.source_bpm = b,
+                None => msg = Some("No clear beat found in this audio.".to_string()),
+            }
+        }
+        if ui.small_button("×2").clicked() {
+            w.source_bpm *= 2.0;
+        }
+        if ui.small_button("÷2").clicked() {
+            w.source_bpm /= 2.0;
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label("Mode");
+        egui::ComboBox::from_id_salt("clip_warp_mode").selected_text(w.mode.name()).show_ui(ui, |ui| {
+            for m in WarpMode::ALL {
+                ui.selectable_value(&mut w.mode, m, m.name());
+            }
+        });
+    });
+    ui.label(RichText::new(match w.mode {
+        WarpMode::Tonal => "Tonal: melodies, vocals, full songs.",
+        WarpMode::Beats => "Beats: drum loops — every hit stays sharp.",
+    }).small().color(theme::TEXT_DIM));
+    param(ui, "Transpose", &mut w.semitones, -12.0..=12.0, " st");
+    ui.horizontal(|ui| {
+        if ui.small_button("Round").on_hover_text("Whole semitones").clicked() {
+            w.semitones = w.semitones.round();
+        }
+        if ui.small_button("Reset").clicked() {
+            w.semitones = 0.0;
+        }
+    });
+    let bpm = app.project.bpm;
+    let s = c.stretch(bpm);
+    if w.on && w.source_bpm > 0.0 {
+        let speed = 1.0 / s;
+        ui.label(RichText::new(format!("{:.2} BPM -> {:.2} BPM (×{speed:.3} speed, pitch kept)", w.source_bpm, bpm)).small().color(theme::TEXT_DIM));
+    }
+    if app.pitch.is_rendering(c.id) {
+        ui.label(RichText::new("Rendering…").small().color(theme::ACCENT));
+    }
+    if let Some(m) = msg {
+        app.status = m;
+    }
+    w.semitones = (w.semitones * 100.0).round() / 100.0;
+    (w != c.warp).then_some(w)
 }
 
 /// Loudness readout + mastering assistant (master track only).

@@ -150,9 +150,31 @@ pub struct Clip {
     pub len: u32,
 }
 
+/// Warp settings of an audio clip: follow the project tempo and/or transpose.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ClipWarp {
+    /// Stretch the clip so it plays at the project tempo.
+    pub on: bool,
+    pub mode: ember_dsp::warp::WarpMode,
+    /// Tempo of the audio as recorded (0 = unknown).
+    pub source_bpm: f32,
+    /// Pitch shift without changing the length.
+    pub semitones: f32,
+}
+
+impl Default for ClipWarp {
+    fn default() -> Self {
+        Self { on: false, mode: Default::default(), source_bpm: 0.0, semitones: 0.0 }
+    }
+}
+
+fn one() -> f64 {
+    1.0
+}
+
 /// A piece of a recorded / imported audio file on the playlist.
-/// Plays in real time (no time-stretch yet): position inside the source is
-/// `offset + (song_time - start)` in seconds.
+/// Position inside the source is `offset + (song_time - start) / stretch` in
+/// seconds; `stretch` is 1 unless warp is on (see [`AudioClip::stretch`]).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AudioClip {
     pub id: u32,
@@ -182,9 +204,14 @@ pub struct AudioClip {
     /// Ember Pitch: detected notes with their edits (empty = never analysed).
     #[serde(default)]
     pub pitch_notes: Vec<ember_dsp::pitch_edit::PitchNote>,
-    /// What the engine plays (the file, or the pitch-edited render of it).
+    #[serde(default)]
+    pub warp: ClipWarp,
+    /// What the engine plays (the file, or its pitch-edited / warped render).
     #[serde(skip)]
     pub data: Option<Arc<SampleData>>,
+    /// How much longer `data` is than the source (1 = not stretched).
+    #[serde(skip, default = "one")]
+    pub data_stretch: f64,
     /// The file as loaded (input for pitch editing).
     #[serde(skip)]
     pub source: Option<Arc<SampleData>>,
@@ -201,7 +228,38 @@ impl AudioClip {
 
     /// Source length in seconds (0 when not loaded).
     pub fn source_seconds(&self) -> f64 {
-        self.data.as_ref().map(|d| d.frames() as f64 / d.sample_rate as f64).unwrap_or(0.0)
+        match (&self.source, &self.data) {
+            (Some(d), _) => d.frames() as f64 / d.sample_rate as f64,
+            (None, Some(d)) => d.frames() as f64 / d.sample_rate as f64 / self.data_stretch,
+            _ => 0.0,
+        }
+    }
+
+    /// How much longer the clip plays than the source at project tempo `bpm`.
+    pub fn stretch(&self, bpm: f32) -> f64 {
+        if self.warp.on && self.warp.source_bpm > 0.0 {
+            (self.warp.source_bpm as f64 / bpm.max(1.0) as f64).clamp(ember_dsp::warp::MIN_STRETCH, ember_dsp::warp::MAX_STRETCH)
+        } else {
+            1.0
+        }
+    }
+
+    /// True when the played audio must be rendered from the source (pitch edits, warp, transpose).
+    pub fn needs_render(&self, bpm: f32) -> bool {
+        self.pitch_edited() || (self.stretch(bpm) - 1.0).abs() > 1e-6 || self.warp.semitones.abs() > 1e-3
+    }
+
+    /// Seconds into the source at `secs` after the clip start.
+    #[inline]
+    pub fn source_pos(&self, secs: f64, bpm: f32) -> f64 {
+        self.offset + secs / self.stretch(bpm)
+    }
+
+    /// Seconds into `data` at `secs` after the clip start. While a warp render is
+    /// still on its way this reads the old data faster/slower (tape-style preview).
+    #[inline]
+    pub fn data_pos(&self, secs: f64, bpm: f32) -> f64 {
+        self.source_pos(secs, bpm) * self.data_stretch
     }
 
     /// Gain at `t` seconds from the clip start (fades included), `clip_secs` = visible length.
@@ -376,8 +434,10 @@ impl Project {
             group: 0,
             lane: 0,
             pitch_notes: vec![],
+            warp: ClipWarp::default(),
             source: Some(data.clone()),
             data: Some(data),
+            data_stretch: 1.0,
         });
         id
     }
@@ -395,7 +455,7 @@ impl Project {
         right.id = new_id;
         right.start = tick;
         right.len = c.len - cut;
-        right.offset = c.offset + cut as f64 / tps;
+        right.offset = c.offset + cut as f64 / tps / c.stretch(self.bpm);
         right.fade_in = 0.0;
         if let Some(l) = self.audio_clip_mut(id) {
             l.len = cut;
@@ -540,26 +600,46 @@ impl Project {
         errors
     }
 
-    /// Apply Ember Pitch edits right away (offline rendering / export). The app
-    /// does the same in the background so the UI never waits.
-    pub fn render_pitch_edits(&mut self) {
-        use ember_dsp::pitch_edit::{analyze, render};
+    /// Change a clip's warp. The clip keeps covering the same part of the
+    /// audio, so its length on the playlist follows the new stretch.
+    pub fn set_clip_warp(&mut self, id: u32, warp: ClipWarp) {
+        let bpm = self.bpm;
+        if let Some(c) = self.audio_clip_mut(id) {
+            let s0 = c.stretch(bpm);
+            c.warp = warp;
+            let s1 = c.stretch(bpm);
+            c.len = ((c.len as f64 * s1 / s0).round() as u32).max(1);
+        }
+    }
+
+    /// Apply Ember Pitch edits and warp right away (offline rendering / export).
+    /// The app does the same in the background so the UI never waits.
+    pub fn render_clip_edits(&mut self) {
+        use ember_dsp::pitch_edit::analyze;
+        let bpm = self.bpm;
         let mut curves: Vec<(PathBuf, Arc<ember_dsp::pitch_edit::PitchCurve>)> = vec![];
         for c in self.audio_clips.iter_mut() {
             let Some(src) = c.source.clone() else { continue };
-            if !c.pitch_edited() {
+            if !c.needs_render(bpm) {
                 c.data = Some(src);
+                c.data_stretch = 1.0;
                 continue;
             }
-            let curve = match curves.iter().find(|(f, _)| *f == c.file) {
-                Some((_, cv)) => cv.clone(),
-                None => {
-                    let cv = Arc::new(analyze(&src));
-                    curves.push((c.file.clone(), cv.clone()));
-                    cv
-                }
+            let curve = if c.pitch_edited() {
+                Some(match curves.iter().find(|(f, _)| *f == c.file) {
+                    Some((_, cv)) => cv.clone(),
+                    None => {
+                        let cv = Arc::new(analyze(&src));
+                        curves.push((c.file.clone(), cv.clone()));
+                        cv
+                    }
+                })
+            } else {
+                None
             };
-            c.data = Some(Arc::new(render(&src, &curve, &c.pitch_notes)));
+            let s = c.stretch(bpm);
+            c.data = Some(Arc::new(clip_audio(&src, curve.as_deref(), &c.pitch_notes, s, c.warp)));
+            c.data_stretch = s;
         }
     }
 
@@ -597,6 +677,19 @@ impl Project {
         p.resolve_samples();
         Ok(p)
     }
+}
+
+/// The audio a clip plays: its source with pitch edits (if a curve is given), then warp.
+pub fn clip_audio(src: &SampleData, curve: Option<&ember_dsp::pitch_edit::PitchCurve>, notes: &[ember_dsp::pitch_edit::PitchNote], stretch: f64, warp: ClipWarp) -> SampleData {
+    let edited;
+    let base = match curve {
+        Some(cv) if notes.iter().any(|n| n.is_edited()) => {
+            edited = ember_dsp::pitch_edit::render(src, cv, notes);
+            &edited
+        }
+        _ => src,
+    };
+    ember_dsp::warp::warp(base, stretch, warp.semitones, warp.mode)
 }
 
 pub fn load_sample(r: &SampleRef) -> Result<SampleData, String> {

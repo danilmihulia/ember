@@ -682,6 +682,7 @@ impl Engine {
 
     fn mix_audio_clips(&mut self, a: f64, ls: f64, le: f64, ticks_per_sample: f64, n: usize) {
         let tps = self.project.ticks_per_second();
+        let bpm = self.project.bpm;
         let b = a + n as f64 * ticks_per_sample;
         for clip in &self.project.audio_clips {
             let Some(data) = &clip.data else { continue };
@@ -717,7 +718,7 @@ impl Engine {
                     continue;
                 }
                 let secs = (tick - cs) / tps;
-                let pos = (clip.offset + secs) * src_sr;
+                let pos = clip.data_pos(secs, bpm) * src_sr;
                 if pos >= src_end {
                     continue;
                 }

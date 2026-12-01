@@ -537,6 +537,11 @@ impl EmberApp {
                     self.current_pattern = self.project.patterns.iter().find(|p| p.name == "808").map(|p| p.id).unwrap_or(self.current_pattern);
                 }
             }
+            View::Playlist => {
+                if let Some(c) = self.project.audio_clips.iter().find(|c| c.warp.on) {
+                    self.selection = Selection::Audio(c.id);
+                }
+            }
             View::Pitch => {
                 if let Some(c) = self.project.audio_clips.iter().find(|c| !c.pitch_notes.is_empty()).or(self.project.audio_clips.first()) {
                     self.selection = Selection::Audio(c.id);

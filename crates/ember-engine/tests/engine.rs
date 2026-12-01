@@ -492,3 +492,93 @@ fn mastering_assistant_hits_the_loudness_target_under_the_ceiling() {
         assert!((l - target.lufs()).abs() < 0.5 && tp <= CEILING_DBTP + 0.05, "{l:.2} LUFS {tp:.2} dBTP");
     }
 }
+
+/// 4 bars of the demo beat (140 BPM) as a stereo 48 kHz sample.
+fn demo_loop() -> (ember_dsp::sample::SampleData, f32) {
+    let demo = trap_demo();
+    let r = render(&demo, PlayMode::Song, 1, 0.0, 48000);
+    let n = (16.0 * 60.0 / demo.bpm * 48000.0).round() as usize;
+    let mut data = Vec::with_capacity(n * 2);
+    for i in 0..n {
+        data.push(r.left[i]);
+        data.push(r.right[i]);
+    }
+    (ember_dsp::sample::SampleData { channels: 2, sample_rate: 48000.0, data }, demo.bpm)
+}
+
+#[test]
+fn warp_fits_a_loop_to_the_project_tempo() {
+    use ember_dsp::warp::{detect_bpm, onsets, WarpMode};
+    use ember_engine::project::{ClipWarp, BAR_TICKS};
+    use std::sync::Arc;
+    let (lp, bpm0) = demo_loop();
+    let got = detect_bpm(&lp).unwrap();
+    assert!((got - bpm0).abs() < 0.2, "detected {got} for a {bpm0} BPM loop");
+    let mono: Vec<f32> = lp.data.chunks(2).map(|f| (f[0] + f[1]) * 0.5).collect();
+    let hits_in = onsets(&mono, 48000.0);
+    assert!(hits_in.len() >= 16, "{} hits", hits_in.len());
+    for (mode, tol) in [(WarpMode::Beats, 0.003), (WarpMode::Tonal, 0.015)] {
+        for bpm in [100.0f32, 160.0] {
+            let mut p = Project::empty();
+            p.bpm = bpm;
+            let id = p.add_audio_clip("loop.wav".into(), Arc::new(lp.clone()), 0, 0, 0);
+            p.set_clip_warp(id, ClipWarp { on: true, mode, source_bpm: got, semitones: 0.0 });
+            // 4 bars at any tempo.
+            assert!((p.audio_clips[0].len as i64 - 4 * BAR_TICKS as i64).abs() <= 1, "len {}", p.audio_clips[0].len);
+            let r = render(&p, PlayMode::Song, 1, 0.0, 48000);
+            let out: Vec<f32> = r.left.iter().zip(&r.right).map(|(a, b)| (a + b) * 0.5).collect();
+            let hits_out = onsets(&out, 48000.0);
+            let s = (bpm0 / bpm) as f64;
+            let mut missed = 0;
+            for &h in &hits_in {
+                let want = h as f64 * s / 48000.0;
+                if !hits_out.iter().any(|&o| (o as f64 / 48000.0 - want).abs() < tol) {
+                    missed += 1;
+                }
+            }
+            // Onset detection itself is not perfect on a dense mix: allow a few misses.
+            assert!(missed * 10 <= hits_in.len(), "{mode:?} at {bpm}: {missed} of {} hits off the grid", hits_in.len());
+        }
+    }
+}
+
+#[test]
+fn split_warped_clip_plays_the_same() {
+    use ember_dsp::warp::WarpMode;
+    use ember_engine::project::ClipWarp;
+    use std::sync::Arc;
+    let (lp, bpm0) = demo_loop();
+    let mut p = Project::empty();
+    p.bpm = 120.0;
+    let id = p.add_audio_clip("loop.wav".into(), Arc::new(lp), 0, 0, 0);
+    p.set_clip_warp(id, ClipWarp { on: true, mode: WarpMode::Tonal, source_bpm: bpm0, semitones: 0.0 });
+    let whole = render(&p, PlayMode::Song, 1, 0.0, 48000);
+    let mid = p.audio_clips[0].len / 2 + 7;
+    p.split_audio_clip(id, mid).unwrap();
+    let split = render(&p, PlayMode::Song, 1, 0.0, 48000);
+    let diff = whole.left.iter().zip(&split.left).fold(0.0f32, |m, (a, b)| m.max((a - b).abs()));
+    assert!(diff < 1e-4, "split changes the sound by {diff}");
+}
+
+#[test]
+fn transpose_changes_pitch_not_timing_and_is_saved() {
+    use ember_dsp::warp::WarpMode;
+    use ember_engine::project::ClipWarp;
+    use std::sync::Arc;
+    let sr = 48000.0;
+    let tone: Vec<f32> = (0..(2.0 * sr) as usize).map(|i| 0.5 * (std::f32::consts::TAU * 220.0 * i as f32 / sr).sin()).collect();
+    let mut p = Project::empty();
+    p.bpm = 120.0;
+    let id = p.add_audio_clip("tone.wav".into(), Arc::new(ember_dsp::sample::SampleData::mono(sr, tone)), 0, 0, 0);
+    let len = p.audio_clips[0].len;
+    p.set_clip_warp(id, ClipWarp { on: false, mode: WarpMode::Tonal, source_bpm: 0.0, semitones: 7.0 });
+    assert_eq!(p.audio_clips[0].len, len, "transpose keeps the length");
+    let r = render(&p, PlayMode::Song, 1, 0.0, 48000);
+    let seg = &r.left[24000..72000];
+    let ups = seg.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count() as f32;
+    let hz = ups / 1.0;
+    let want = 220.0 * 2f32.powf(7.0 / 12.0);
+    assert!((hz - want).abs() < 2.0, "{hz} Hz vs {want}");
+    let q = Project::from_json(&p.to_json()).unwrap();
+    assert_eq!(q.audio_clips[0].warp, p.audio_clips[0].warp);
+}

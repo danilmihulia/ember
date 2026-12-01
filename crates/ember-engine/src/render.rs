@@ -13,7 +13,7 @@ pub struct Rendered {
 pub fn render(project: &Project, mode: PlayMode, loops: u32, tail_seconds: f32, sample_rate: u32) -> Rendered {
     let mut p = project.clone();
     p.resolve_samples();
-    p.render_pitch_edits();
+    p.render_clip_edits();
     let len_ticks = match mode {
         PlayMode::Song => p.song_len_ticks() as f64,
         PlayMode::Pattern(id) => p.pattern(id).map(|x| x.len_ticks()).unwrap_or(0) as f64 * loops.max(1) as f64,

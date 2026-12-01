@@ -214,6 +214,7 @@ pub fn show(app: &mut EmberApp, ui: &mut egui::Ui) {
     let clips = app.project.playlist.clone();
     let audio = app.project.audio_clips.clone();
     let tps = app.project.ticks_per_second();
+    let bpm = app.project.bpm;
     let playhead = if app.is_playing() && app.song_mode { Some(app.position_ticks()) } else { None };
     let pattern_names: Vec<(u32, String, usize)> = app.project.patterns.iter().enumerate().map(|(i, p)| (p.id, p.name.clone(), i)).collect();
     let free_snap = ui.input(|i| i.modifiers.shift);
@@ -334,8 +335,8 @@ pub fn show(app: &mut EmberApp, ui: &mut egui::Ui) {
                 while x < x1 {
                     let t0 = (x_tick(x) - c.start as f64) / tps;
                     let t1 = (x_tick(x + 1.0) - c.start as f64) / tps;
-                    let f0 = ((c.offset + t0.max(0.0)) * d.sample_rate as f64) as usize / PEAK_BLOCK;
-                    let f1 = (((c.offset + t1.max(0.0)) * d.sample_rate as f64) as usize / PEAK_BLOCK).max(f0 + 1);
+                    let f0 = (c.data_pos(t0.max(0.0), bpm) * d.sample_rate as f64) as usize / PEAK_BLOCK;
+                    let f1 = ((c.data_pos(t1.max(0.0), bpm) * d.sample_rate as f64) as usize / PEAK_BLOCK).max(f0 + 1);
                     if f0 < pk.len() {
                         let (lo, hi) = pk[f0..f1.min(pk.len())].iter().fold((0.0f32, 0.0f32), |a, b| (a.0.min(b[0]), a.1.max(b[1])));
                         let g = c.gain_at(t0.max(0.0), clip_secs, gain);
@@ -378,8 +379,8 @@ pub fn show(app: &mut EmberApp, ui: &mut egui::Ui) {
                 while x < r.right().min(visible.right()) {
                     let t0 = ((x_tick(x) - c.start as f64) / tps).max(0.0);
                     let t1 = ((x_tick(x + 1.0) - c.start as f64) / tps).max(0.0);
-                    let f0 = ((c.offset + t0) * d.sample_rate as f64) as usize / PEAK_BLOCK;
-                    let f1 = (((c.offset + t1) * d.sample_rate as f64) as usize / PEAK_BLOCK).max(f0 + 1);
+                    let f0 = (c.data_pos(t0, bpm) * d.sample_rate as f64) as usize / PEAK_BLOCK;
+                    let f1 = ((c.data_pos(t1, bpm) * d.sample_rate as f64) as usize / PEAK_BLOCK).max(f0 + 1);
                     if f0 < pk.len() {
                         let (lo, hi) = pk[f0..f1.min(pk.len())].iter().fold((0.0f32, 0.0f32), |a, b| (a.0.min(b[0]), a.1.max(b[1])));
                         p.line_segment([Pos2::new(x + 0.5, mid - hi.min(1.0) * half), Pos2::new(x + 0.5, mid - lo.max(-1.0) * half + 0.5)], Stroke::new(1.0, col));
@@ -501,17 +502,20 @@ pub fn show(app: &mut EmberApp, ui: &mut egui::Ui) {
                     Drag::AudioTrimL { id, start, len, offset } => {
                         let end = start + len;
                         // Can't reveal audio before the file start.
-                        let earliest = (start as f64 - offset * tps).max(0.0).ceil() as u32;
+                        let bpm = app.project.bpm;
+                        let st = app.project.audio_clips.iter().find(|c| c.id == id).map_or(1.0, |c| c.stretch(bpm));
+                        let earliest = (start as f64 - offset * st * tps).max(0.0).ceil() as u32;
                         let ns = snap(t).clamp(earliest, end - min_len.min(len));
                         if let Some(c) = app.project.audio_clip_mut(id) {
                             c.start = ns;
                             c.len = end - ns;
-                            c.offset = (offset + (ns as f64 - start as f64) / tps).max(0.0);
+                            c.offset = (offset + (ns as f64 - start as f64) / tps / st).max(0.0);
                         }
                     }
                     Drag::AudioTrimR { id } => {
+                        let bpm = app.project.bpm;
                         if let Some(c) = app.project.audio_clip_mut(id) {
-                            let max_len = (((c.source_seconds() - c.offset) * tps).floor() as u32).max(min_len);
+                            let max_len = (((c.source_seconds() - c.offset) * c.stretch(bpm) * tps).floor() as u32).max(min_len);
                             let ne = snap(t).max(c.start + min_len);
                             c.len = (ne - c.start).min(max_len);
                         }

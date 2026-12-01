@@ -12,7 +12,8 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind};
-use ember_dsp::pitch_edit::{analyze, render, segment, PitchCurve, PitchNote};
+use ember_dsp::pitch_edit::{analyze, segment, PitchCurve, PitchNote};
+use ember_engine::project::{clip_audio, ClipWarp};
 use ember_dsp::sample::SampleData;
 
 use crate::app::{EmberApp, Selection};
@@ -21,13 +22,13 @@ use crate::theme;
 
 enum Done {
     Curve(PathBuf, Arc<PitchCurve>),
-    Render(u32, u64, Arc<SampleData>),
+    Render(u32, u64, Arc<SampleData>, f64),
 }
 
 pub struct PitchState {
     curves: HashMap<PathBuf, Arc<PitchCurve>>,
     analysing: HashSet<PathBuf>,
-    /// Clip id -> hash of the notes its current sound was rendered from.
+    /// Clip id -> hash of the notes + warp its current sound was rendered from.
     rendered: HashMap<u32, u64>,
     rendering: HashSet<(u32, u64)>,
     tx: Sender<Done>,
@@ -44,8 +45,18 @@ impl Default for PitchState {
     }
 }
 
-fn notes_hash(n: &[PitchNote]) -> u64 {
+impl PitchState {
+    /// A new sound for this clip is being rendered.
+    pub fn is_rendering(&self, id: u32) -> bool {
+        self.rendering.iter().any(|(i, _)| *i == id)
+    }
+}
+
+fn render_hash(n: &[PitchNote], stretch: f64, w: &ClipWarp) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
+    stretch.to_bits().hash(&mut h);
+    w.semitones.to_bits().hash(&mut h);
+    (w.mode as u8).hash(&mut h);
     for x in n {
         x.start.to_bits().hash(&mut h);
         x.shift.to_bits().hash(&mut h);
@@ -73,11 +84,13 @@ pub fn tick(app: &mut EmberApp) {
                 app.pitch.analysing.remove(&f);
                 app.pitch.curves.insert(f, c);
             }
-            Done::Render(id, h, data) => {
+            Done::Render(id, h, data, stretch) => {
                 app.pitch.rendering.remove(&(id, h));
+                let bpm = app.project.bpm;
                 if let Some(c) = app.project.audio_clips.iter_mut().find(|c| c.id == id) {
-                    if notes_hash(&c.pitch_notes) == h {
+                    if render_hash(&c.pitch_notes, c.stretch(bpm), &c.warp) == h {
                         c.data = Some(data);
+                        c.data_stretch = stretch;
                         app.pitch.rendered.insert(id, h);
                         app.dirty = true; // new sound to the engine; not an undo step
                     }
@@ -103,38 +116,49 @@ pub fn tick(app: &mut EmberApp) {
             }
         }
     }
-    // Clips whose notes changed since their last render.
+    // Clips whose notes / warp / tempo changed since their last render.
+    let bpm = app.project.bpm;
     let mut jobs = vec![];
     for c in &app.project.audio_clips {
         let Some(src) = c.source.clone() else { continue };
-        let h = notes_hash(&c.pitch_notes);
+        let stretch = c.stretch(bpm);
+        let h = render_hash(&c.pitch_notes, stretch, &c.warp);
         if app.pitch.rendered.get(&c.id) == Some(&h) {
             continue;
         }
-        jobs.push((c.id, h, c.file.clone(), src, c.pitch_edited(), c.pitch_notes.clone()));
+        jobs.push((c.id, h, c.file.clone(), src, c.needs_render(bpm), c.pitch_edited(), c.pitch_notes.clone(), stretch, c.warp));
     }
-    for (id, h, file, src, edited, notes) in jobs {
-        if !edited {
+    for (id, h, file, src, needs, edited, notes, stretch, warp) in jobs {
+        if !needs {
             if let Some(c) = app.project.audio_clip_mut(id) {
                 if !c.data.as_ref().is_some_and(|d| Arc::ptr_eq(d, &src)) {
                     c.data = Some(src);
+                    c.data_stretch = 1.0;
                     app.dirty = true;
                 }
             }
             app.pitch.rendered.insert(id, h);
             continue;
         }
-        if app.pitch.drag.is_some() || app.pitch.rendering.contains(&(id, h)) {
-            continue; // render when the mouse is released
-        }
-        let Some(curve) = app.pitch.curves.get(&file).cloned() else {
-            want_curve(&mut app.pitch, &file, &src);
+        // One render per clip at a time (a tempo drag would otherwise start dozens);
+        // the latest settings are picked up when it finishes.
+        if app.pitch.drag.is_some() || app.pitch.rendering.iter().any(|(i, _)| *i == id) {
             continue;
+        }
+        let curve = if edited {
+            let Some(curve) = app.pitch.curves.get(&file).cloned() else {
+                want_curve(&mut app.pitch, &file, &src);
+                continue;
+            };
+            Some(curve)
+        } else {
+            None
         };
         app.pitch.rendering.insert((id, h));
         let tx = app.pitch.tx.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(Done::Render(id, h, Arc::new(render(&src, &curve, &notes))));
+            let data = clip_audio(&src, curve.as_deref(), &notes, stretch, warp);
+            let _ = tx.send(Done::Render(id, h, Arc::new(data), stretch));
         });
     }
 }
@@ -225,15 +249,16 @@ pub fn show(app: &mut EmberApp, ui: &mut egui::Ui) {
 
     // Visible range: the clip's part of the file.
     let tps = app.project.ticks_per_second();
+    let bpm = app.project.bpm;
     let t0 = clip.offset;
-    let t1 = clip.offset + clip.len as f64 / tps;
+    let t1 = clip.source_pos(clip.len as f64 / tps, bpm);
     let lo = notes.iter().map(|n| (n.center + n.shift.min(0.0)).floor() as i32).min().unwrap_or(48) - 4;
     let hi = notes.iter().map(|n| (n.center + n.shift.max(0.0)).ceil() as i32).max().unwrap_or(72) + 4;
     let pps = app.pitch.px_per_sec;
     let size = egui::vec2(KEYS_W + ((t1 - t0) as f32 * pps).max(200.0), (hi - lo + 1) as f32 * ROW_H);
     let selected = app.pitch.selected.clone();
     let playhead = if app.is_playing() && app.song_mode {
-        let secs = (app.position_ticks() - clip.start as f64) / tps + clip.offset;
+        let secs = clip.source_pos((app.position_ticks() - clip.start as f64) / tps, bpm);
         (secs >= t0 && secs <= t1).then_some(secs)
     } else {
         None

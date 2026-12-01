@@ -78,7 +78,24 @@ fn main() {
         notes[2].flatten = 1.0;
     }
     p.audio_clip_mut(vid).unwrap().pitch_notes = notes;
-    p.playlist_rows = p.playlist_rows.max(row + 6);
+    // A drum loop made at 100 BPM, warped to the project tempo (Beats mode).
+    {
+        let mut slow = ember_engine::demo::trap_demo();
+        slow.bpm = 100.0;
+        let drums = slow.patterns.iter().find(|x| x.name.contains("Drum")).map(|x| x.id).unwrap_or(slow.patterns[0].id);
+        let r = render(&slow, PlayMode::Pattern(drums), 2, 0.0, 48000);
+        let n = (8.0 * 60.0 / 100.0 * 48000.0) as usize;
+        let wav = dir.join("drum_loop_100bpm.wav");
+        ember_engine::wav::write_wav(&wav, &r.left[..n], &r.right[..n], 48000).unwrap();
+        let d = Arc::new(ember_engine::wav::read_wav(&wav).unwrap());
+        let bpm = ember_dsp::warp::detect_bpm(&d).unwrap_or(100.0);
+        let id = p.add_audio_clip(wav, d, row + 5, 12 * BAR_TICKS, 0);
+        p.set_clip_warp(id, ember_engine::project::ClipWarp { on: true, mode: ember_dsp::warp::WarpMode::Beats, source_bpm: bpm, semitones: 0.0 });
+        let c = p.audio_clip_mut(id).unwrap();
+        c.gain_db = -8.0;
+        c.name = "Drum loop 100 BPM".into();
+    }
+    p.playlist_rows = p.playlist_rows.max(row + 7);
     // Ember EQ on the 808: tighten the low end, tame boom with a dynamic band.
     {
         use ember_dsp::effects::{BandKind, EffectParams, EmberEqParams, EqBand};

@@ -15,3 +15,4 @@ pub mod pitch;
 pub mod pitch_edit;
 pub mod sample;
 pub mod util;
+pub mod warp;
