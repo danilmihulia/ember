@@ -10,6 +10,7 @@ pub mod presets;
 pub mod project;
 pub mod render;
 pub mod take;
+pub mod midifile;
 pub mod wav;
 
 pub use engine::{Engine, PlayMode, TrackMeter, Update};

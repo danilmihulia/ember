@@ -147,6 +147,25 @@ pub fn handle_drops(app: &mut EmberApp, ctx: &egui::Context) {
     if files.is_empty() {
         return;
     }
+    // MIDI files go into the selected channel's pattern.
+    let is_midi = |p: &PathBuf| p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("mid") || e.eq_ignore_ascii_case("midi"));
+    let (midi, files): (Vec<PathBuf>, Vec<PathBuf>) = files.into_iter().partition(is_midi);
+    if let Some(m) = midi.first() {
+        let chan = match app.selection {
+            Selection::Channel(id) => Some(id),
+            _ => app.project.channels.first().map(|c| c.id),
+        };
+        match chan {
+            Some(id) => {
+                app.selection = Selection::Channel(id);
+                crate::piano::import_midi(app, id, m);
+            }
+            None => app.status = "Add a channel first, then drop the MIDI file".into(),
+        }
+    }
+    if files.is_empty() {
+        return;
+    }
     let (row, start) = match (app.view, app.playlist.hover) {
         (crate::app::View::Playlist, Some(h)) => h,
         _ => {

@@ -51,6 +51,7 @@ were used.
 | `effects/lofi.rs` Ember Lo-Fi | Asymmetric tanh tape saturation, wow/flutter via modulated fractional delay (sine + random drift), sample-and-hold rate reduction, bit quantisation, random dropouts, filtered-noise hiss/rumble, Poisson dust clicks, mains-hum harmonics, envelope-following noise, Butterworth tone filters | Textbook DSP (Zölzer, *DAFX*: modulation, degradation and distortion effects); our own implementation and presets |
 | `instruments/chop.rs` Ember Chop | Slicing at spectral-flux onsets (shared with warp) or evenly, zero-crossing snap, per-slice key mapping, one-shot/gate/mono voices with fades, slices-to-pattern export | Generic sampler/slicer concept; Bello et al. 2005 (onsets); our own implementation |
 | Mixer sends / buses | Post-fader sends between tracks, topological processing order, loop prevention, solo-safe buses | Generic mixing-console aux-send concept; our own implementation |
+| `midifile.rs` MIDI file import/export | Standard MIDI File reader/writer (format 0/1, running status, tempo/name meta) | Public SMF 1.0 format description; our own implementation |
 | `effects/limiter.rs` true peak | 4x windowed-sinc peak estimation inside the lookahead detector | Same approach as BS.1770 Annex 2 |
 | `midi.rs` | MIDI 1.0 message parsing, sustain-pedal note holding | MIDI 1.0 specification (public) |
 | `take.rs`, comping | Latency-compensated take placement, split-and-mute comping with short boundary fades | Standard recording practice; our own implementation |

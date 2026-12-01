@@ -68,6 +68,51 @@ fn modify(app: &mut EmberApp, chan: u32, f: impl FnOnce(&mut Vec<Note>) -> Vec<u
     app.touch();
 }
 
+/// Put the notes of a .mid file into `chan` in the current pattern (replacing them).
+pub fn import_midi(app: &mut EmberApp, chan: u32, path: &std::path::Path) {
+    let m = match std::fs::read(path).map_err(|e| e.to_string()).and_then(|b| ember_engine::midifile::read(&b)) {
+        Ok(m) => m,
+        Err(e) => {
+            app.status = format!("MIDI import failed: {e}");
+            return;
+        }
+    };
+    if m.notes.is_empty() {
+        app.status = "That MIDI file has no notes".into();
+        return;
+    }
+    let count = m.notes.len();
+    let notes = m.notes;
+    modify(app, chan, |l| {
+        *l = notes;
+        vec![]
+    });
+    let max = 256 * STEP_TICKS;
+    let cut = app.project.pattern(app.current_pattern).map(|p| p.notes_for(chan).iter().filter(|n| n.start >= max).count()).unwrap_or(0);
+    let tempo = m.bpm.map(|b| format!(" · file tempo {b:.0} BPM")).unwrap_or_default();
+    app.status = if cut > 0 {
+        format!("Imported {count} notes{tempo} · {cut} notes after bar 16 do not fit a pattern")
+    } else {
+        format!("Imported {count} notes{tempo}")
+    };
+    app.view = crate::app::View::Piano;
+}
+
+fn export_midi(app: &mut EmberApp, chan: u32) {
+    let notes = app.project.pattern(app.current_pattern).map(|p| p.notes_for(chan).to_vec()).unwrap_or_default();
+    if notes.is_empty() {
+        app.status = "No notes to export in this pattern".into();
+        return;
+    }
+    let name = app.project.channel_index(chan).map(|i| app.project.channels[i].name.clone()).unwrap_or_default();
+    let Some(path) = rfd::FileDialog::new().add_filter("MIDI", &["mid"]).set_file_name(format!("{name}.mid")).save_file() else { return };
+    let bytes = ember_engine::midifile::write(&notes, app.project.bpm, &name);
+    app.status = match std::fs::write(&path, bytes) {
+        Ok(()) => format!("Exported {} notes to {}", notes.len(), path.display()),
+        Err(e) => format!("MIDI export failed: {e}"),
+    };
+}
+
 fn keyboard(app: &mut EmberApp, ui: &egui::Ui, chan: u32, pat_ticks: u32) {
     if ui.ctx().egui_wants_keyboard_input() {
         return;
@@ -195,6 +240,18 @@ pub fn show(app: &mut EmberApp, ui: &mut egui::Ui) {
             let (sel, grid) = (app.piano.selected.clone(), app.piano.snap.max(1));
             modify(app, chan_id, |l| edit::quantize(l, &sel, grid, 1.0));
         }
+        ui.menu_button("MIDI", |ui| {
+            if ui.button("Import MIDI file…").on_hover_text("Replaces this channel's notes in this pattern (Cmd+Z to undo). You can also drop a .mid file on the window.").clicked() {
+                if let Some(p) = rfd::FileDialog::new().add_filter("MIDI", &["mid", "midi"]).pick_file() {
+                    import_midi(app, chan_id, &p);
+                }
+                ui.close();
+            }
+            if ui.button("Export MIDI file…").on_hover_text("This channel's notes in this pattern as a .mid file").clicked() {
+                export_midi(app, chan_id);
+                ui.close();
+            }
+        });
         ui.label(RichText::new("Drag empty: select · Cmd+C/V/D · arrows: move · Alt+click: slide · Cmd+wheel: velocity").small().color(theme::TEXT_DIM));
     });
     ui.separator();
