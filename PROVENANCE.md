@@ -41,6 +41,7 @@ were used.
 | `effects/gate.rs` | Downward expander/gate with hold and hysteresis, high-passed detector | Textbook dynamics processing |
 | `effects/ott.rs` Ember OTT | 3-band upward/downward compressor on Linkwitz–Riley 4th-order crossovers with low-band all-pass compensation | S. Linkwitz (1976) crossover; textbook multiband dynamics. Thresholds/times are our own tuning |
 | `presets.rs` | Vocal chains made only of Ember effects | Our own settings |
+| `pitch_edit.rs` Ember Pitch | Offline pitch curve (YIN + median filter), note segmentation, time-preserving PSOLA driven by the curve with window-sum normalisation; per-note shift and flatten | Published YIN and PSOLA methods (above); segmentation rules, flatten and the editor UI are our own |
 | `midi.rs` | MIDI 1.0 message parsing, sustain-pedal note holding | MIDI 1.0 specification (public) |
 | `take.rs`, comping | Latency-compensated take placement, split-and-mute comping with short boundary fades | Standard recording practice; our own implementation |
 

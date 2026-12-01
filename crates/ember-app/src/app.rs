@@ -17,6 +17,7 @@ pub enum View {
     Piano,
     Playlist,
     Mixer,
+    Pitch,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -51,6 +52,7 @@ pub struct EmberApp {
     pub audio_config: ember_engine::audio::AudioConfig,
     pub midi: crate::record::MidiState,
     pub rec: crate::record::AudioRec,
+    pub pitch: crate::pitch::PitchState,
     last_edit: (u64, std::time::Instant),
     preview_offs: Vec<(std::time::Instant, u32, u8)>,
     /// Dev tool: EMBER_SCREENSHOT=<dir> captures every view to PPM and quits.
@@ -95,6 +97,7 @@ impl EmberApp {
             audio_config,
             midi: Default::default(),
             rec: Default::default(),
+            pitch: Default::default(),
             last_edit: (0, std::time::Instant::now()),
             preview_offs: vec![],
             shot: std::env::var_os("EMBER_SCREENSHOT").map(|d| (std::path::PathBuf::from(d), 0, 0)),
@@ -469,7 +472,7 @@ impl EmberApp {
 
     fn tabs(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            for (v, name) in [(View::Rack, "Channel Rack"), (View::Piano, "Piano Roll"), (View::Playlist, "Playlist"), (View::Mixer, "Mixer")] {
+            for (v, name) in [(View::Rack, "Channel Rack"), (View::Piano, "Piano Roll"), (View::Playlist, "Playlist"), (View::Mixer, "Mixer"), (View::Pitch, "Pitch")] {
                 if ui.selectable_label(self.view == v, name).clicked() {
                     self.view = v;
                 }
@@ -498,7 +501,7 @@ fn name_is_settings(idx: usize, views: &[(View, &str)]) -> bool {
 impl EmberApp {
     fn screenshot_tick(&mut self, ctx: &egui::Context) {
         let Some((dir, idx, frames)) = self.shot.clone() else { return };
-        let views = [(View::Rack, "rack"), (View::Piano, "piano"), (View::Playlist, "playlist"), (View::Mixer, "mixer"), (View::Rack, "settings")];
+        let views = [(View::Rack, "rack"), (View::Piano, "piano"), (View::Playlist, "playlist"), (View::Mixer, "mixer"), (View::Pitch, "pitch"), (View::Rack, "settings")];
         if name_is_settings(idx, &views) && frames == 0 {
             self.open_settings();
         }
@@ -518,13 +521,20 @@ impl EmberApp {
                     self.current_pattern = self.project.patterns.iter().find(|p| p.name == "808").map(|p| p.id).unwrap_or(self.current_pattern);
                 }
             }
+            View::Pitch => {
+                if let Some(c) = self.project.audio_clips.iter().find(|c| !c.pitch_notes.is_empty()).or(self.project.audio_clips.first()) {
+                    self.selection = Selection::Audio(c.id);
+                }
+            }
             View::Mixer => {
                     let tuned = self.project.mixer.iter().position(|t| t.effects.iter().any(|f| f.params.kind() == ember_dsp::effects::EffectKind::Tune));
                     self.selection = Selection::Track(tuned.unwrap_or(4));
                 }
             _ => {}
         }
-        if frames == 15 {
+        // The pitch editor analyses in the background: give it time.
+        let at = if view == View::Pitch { 150 } else { 15 };
+        if frames == at {
             let path = dir.join(format!("{name}.ppm"));
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |img| {
                 let mut out = format!("P6\n{} {}\n255\n", img.size[0], img.size[1]).into_bytes();
@@ -534,7 +544,7 @@ impl EmberApp {
                 let _ = std::fs::write(&path, out);
             })));
         }
-        if frames >= 25 {
+        if frames >= at + 10 {
             self.shot = Some((dir, idx + 1, 0));
         } else {
             self.shot = Some((dir, idx, frames + 1));
@@ -553,6 +563,7 @@ impl eframe::App for EmberApp {
         crate::record::tick(self);
         crate::record::audio_tick(self);
         crate::playlist::handle_drops(self, &ctx);
+        crate::pitch::tick(self);
         crate::settings::window(self, &ctx);
 
         egui::Panel::top("transport").show(ui, |ui| {
@@ -583,6 +594,7 @@ impl eframe::App for EmberApp {
                 View::Piano => crate::piano::show(self, ui),
                 View::Playlist => crate::playlist::show(self, ui),
                 View::Mixer => crate::mixer::show(self, ui),
+                View::Pitch => crate::pitch::show(self, ui),
             }
         });
 

@@ -11,5 +11,6 @@ pub mod instruments;
 pub mod kit;
 pub mod osc;
 pub mod pitch;
+pub mod pitch_edit;
 pub mod sample;
 pub mod util;

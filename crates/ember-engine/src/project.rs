@@ -179,14 +179,26 @@ pub struct AudioClip {
     /// Which take inside the group (comping lane).
     #[serde(default)]
     pub lane: u32,
+    /// Ember Pitch: detected notes with their edits (empty = never analysed).
+    #[serde(default)]
+    pub pitch_notes: Vec<ember_dsp::pitch_edit::PitchNote>,
+    /// What the engine plays (the file, or the pitch-edited render of it).
     #[serde(skip)]
     pub data: Option<Arc<SampleData>>,
+    /// The file as loaded (input for pitch editing).
+    #[serde(skip)]
+    pub source: Option<Arc<SampleData>>,
 }
 
 /// Fade length at comp boundaries (seconds): short enough to be inaudible, long enough to avoid clicks.
 pub const COMP_XFADE: f32 = 0.006;
 
 impl AudioClip {
+    /// True when Ember Pitch edits change the sound.
+    pub fn pitch_edited(&self) -> bool {
+        self.pitch_notes.iter().any(|n| n.is_edited())
+    }
+
     /// Source length in seconds (0 when not loaded).
     pub fn source_seconds(&self) -> f64 {
         self.data.as_ref().map(|d| d.frames() as f64 / d.sample_rate as f64).unwrap_or(0.0)
@@ -363,6 +375,8 @@ impl Project {
             mute: false,
             group: 0,
             lane: 0,
+            pitch_notes: vec![],
+            source: Some(data.clone()),
             data: Some(data),
         });
         id
@@ -506,22 +520,47 @@ impl Project {
             }
         }
         // Audio clips: each file is loaded once, even if cut into many clips.
-        let mut cache: Vec<(PathBuf, Arc<SampleData>)> = self.audio_clips.iter().filter_map(|c| c.data.clone().map(|d| (c.file.clone(), d))).collect();
-        for c in self.audio_clips.iter_mut().filter(|c| c.data.is_none()) {
+        let mut cache: Vec<(PathBuf, Arc<SampleData>)> = self.audio_clips.iter().filter_map(|c| c.source.clone().map(|d| (c.file.clone(), d))).collect();
+        for c in self.audio_clips.iter_mut().filter(|c| c.source.is_none()) {
             if let Some((_, d)) = cache.iter().find(|(f, _)| *f == c.file) {
-                c.data = Some(d.clone());
+                c.source = Some(d.clone());
+                c.data.get_or_insert_with(|| d.clone());
                 continue;
             }
             match crate::wav::read_wav(&c.file) {
                 Ok(d) => {
                     let d = Arc::new(d);
                     cache.push((c.file.clone(), d.clone()));
-                    c.data = Some(d);
+                    c.source = Some(d.clone());
+                    c.data.get_or_insert(d);
                 }
                 Err(e) => errors.push(format!("{}: {e}", c.name)),
             }
         }
         errors
+    }
+
+    /// Apply Ember Pitch edits right away (offline rendering / export). The app
+    /// does the same in the background so the UI never waits.
+    pub fn render_pitch_edits(&mut self) {
+        use ember_dsp::pitch_edit::{analyze, render};
+        let mut curves: Vec<(PathBuf, Arc<ember_dsp::pitch_edit::PitchCurve>)> = vec![];
+        for c in self.audio_clips.iter_mut() {
+            let Some(src) = c.source.clone() else { continue };
+            if !c.pitch_edited() {
+                c.data = Some(src);
+                continue;
+            }
+            let curve = match curves.iter().find(|(f, _)| *f == c.file) {
+                Some((_, cv)) => cv.clone(),
+                None => {
+                    let cv = Arc::new(analyze(&src));
+                    curves.push((c.file.clone(), cv.clone()));
+                    cv
+                }
+            };
+            c.data = Some(Arc::new(render(&src, &curve, &c.pitch_notes)));
+        }
     }
 
     pub fn to_json(&self) -> String {

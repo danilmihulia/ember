@@ -10,6 +10,7 @@ mod app;
 mod inspector;
 mod mixer;
 mod piano;
+mod pitch;
 mod playlist;
 mod rack;
 mod record;

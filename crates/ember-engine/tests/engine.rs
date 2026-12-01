@@ -432,3 +432,44 @@ fn vocal_presets_are_clean_loud_and_on_the_beat() {
         assert_eq!(q.mixer[1].effects.len(), p.mixer[1].effects.len());
     }
 }
+
+#[test]
+fn pitch_edits_are_saved_and_rendered() {
+    use ember_dsp::pitch_edit::{analyze, segment};
+    let sr = 48000.0;
+    // Pulse-train voice at A3 (220 Hz) for 1 s.
+    let mut ph = 0.0f32;
+    let vox: Vec<f32> = (0..48000)
+        .map(|_| {
+            ph += 220.0 / sr;
+            if ph >= 1.0 {
+                ph -= 1.0;
+                0.5
+            } else {
+                0.0
+            }
+        })
+        .collect();
+    let dir = std::env::temp_dir().join(format!("ember-pitch-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let wav = dir.join("vox.wav");
+    ember_engine::wav::write_wav(&wav, &vox, &vox, 48000).unwrap();
+    let data = std::sync::Arc::new(ember_engine::wav::read_wav(&wav).unwrap());
+    let mut p = Project::empty();
+    p.bpm = 120.0;
+    let id = p.add_audio_clip(wav, data.clone(), 0, 0, 1);
+    let mut notes = segment(&analyze(&data));
+    assert_eq!(notes.len(), 1);
+    notes[0].shift = 3.0; // A3 -> C4
+    p.audio_clip_mut(id).unwrap().pitch_notes = notes;
+    // Through a save/load round trip, then an offline render.
+    let q = Project::from_json(&p.to_json()).unwrap();
+    assert!(q.audio_clips[0].pitch_edited());
+    let r = render(&q, PlayMode::Song, 1, 0.0, 48000);
+    let out = ember_dsp::sample::SampleData::mono(sr, r.left[..48000].to_vec());
+    let c = analyze(&out);
+    let v: Vec<f32> = c.midi[10..90].iter().copied().filter(|m| *m > 0.0).collect();
+    let mean = v.iter().sum::<f32>() / v.len() as f32;
+    assert!((mean - 60.0).abs() < 0.15, "rendered pitch {mean}");
+    std::fs::remove_dir_all(&dir).ok();
+}

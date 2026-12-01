@@ -48,6 +48,37 @@ fn main() {
     p.mixer[7].name = "Vox".into();
     p.apply_vocal_preset(7, ember_engine::presets::VocalPreset::RapLead, 0, ember_dsp::effects::Scale::Minor);
     p.loop_region = Some((2 * BAR_TICKS, 4 * BAR_TICKS));
+    // A synthetic sung phrase with Ember Pitch edits (note 2 moved up, note 3 flattened).
+    let sr = 48000.0f32;
+    let mut ph = 0.0f32;
+    let sung: Vec<f32> = (0..(sr * 3.0) as usize)
+        .map(|i| {
+            let t = i as f32 / sr;
+            let m = if t < 0.7 { 60.3 } else if t < 1.4 { 62.6 } else if t < 1.6 { 0.0 } else { 63.0 + 0.45 * (t * 5.5 * std::f32::consts::TAU).sin() };
+            if m == 0.0 {
+                return 0.0;
+            }
+            ph += 440.0 * 2f32.powf((m - 69.0) / 12.0) / sr;
+            if ph >= 1.0 {
+                ph -= 1.0;
+                0.4
+            } else {
+                0.0
+            }
+        })
+        .collect();
+    let sung_wav = dir.join("sung_phrase.wav");
+    ember_engine::wav::write_wav(&sung_wav, &sung, &sung, 48000).unwrap();
+    let sung_data = Arc::new(ember_engine::wav::read_wav(&sung_wav).unwrap());
+    let vid = p.add_audio_clip(sung_wav, sung_data.clone(), row + 4, 10 * BAR_TICKS, 7);
+    let mut notes = ember_dsp::pitch_edit::segment(&ember_dsp::pitch_edit::analyze(&sung_data));
+    if notes.len() >= 3 {
+        notes[0].shift = (notes[0].center).round() - notes[0].center;
+        notes[1].shift = 63.0 - notes[1].center;
+        notes[2].flatten = 1.0;
+    }
+    p.audio_clip_mut(vid).unwrap().pitch_notes = notes;
+    p.playlist_rows = p.playlist_rows.max(row + 6);
     let out = dir.join("audio_demo.ember");
     p.save(&out).unwrap();
     let check = render(&p, PlayMode::Song, 1, 0.0, 48000);
