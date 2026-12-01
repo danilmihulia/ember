@@ -15,11 +15,13 @@ use cpal::{BufferSize, FromSample, SampleFormat, SizedSample, StreamConfig, Supp
 use serde::{Deserialize, Serialize};
 
 use crate::engine::{Engine, PlayMode, Update};
+use crate::midi::{MidiMsg, MidiRouter, Played};
 use crate::project::Project;
 
 pub const MAX_METER_TRACKS: usize = 64;
 const CMD_QUEUE: usize = 1024;
 const GARBAGE_QUEUE: usize = 64;
+const MIDI_QUEUE: usize = 1024;
 const SCRATCH: usize = 8192;
 const PREFERRED_BUFFER: u32 = 256;
 
@@ -45,6 +47,8 @@ pub struct AudioConfig {
     pub input_device: Option<String>,
     pub sample_rate: Option<u32>,
     pub buffer_size: Option<u32>,
+    /// MIDI input ports the user switched off (by name). All others are used.
+    pub midi_disabled: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -127,6 +131,8 @@ pub struct Shared {
     pub stream_errors: AtomicU64,
     /// Set when the output device disappeared (unplugged); the app should restart audio.
     pub device_lost: AtomicBool,
+    /// Channel id that MIDI keyboards play (`u32::MAX` = none).
+    pub midi_target: AtomicU32,
 }
 
 impl Shared {
@@ -139,6 +145,7 @@ impl Shared {
             callbacks: AtomicU64::new(0),
             stream_errors: AtomicU64::new(0),
             device_lost: AtomicBool::new(false),
+            midi_target: AtomicU32::new(u32::MAX),
         }
     }
 
@@ -156,6 +163,8 @@ pub struct AudioHandle {
     tx: rtrb::Producer<Command>,
     garbage: rtrb::Consumer<Box<Update>>,
     shared: Arc<Shared>,
+    midi_tx: Option<rtrb::Producer<MidiMsg>>,
+    played: rtrb::Consumer<Played>,
     /// Snapshot the engine runs after all queued updates (to diff against).
     sent: Project,
     pub sample_rate: u32,
@@ -203,13 +212,16 @@ impl AudioHandle {
             let config = StreamConfig { buffer_size: buffer, ..base };
             let (tx, rx) = rtrb::RingBuffer::<Command>::new(CMD_QUEUE);
             let (gtx, grx) = rtrb::RingBuffer::<Box<Update>>::new(GARBAGE_QUEUE);
+            let (mtx, mrx) = rtrb::RingBuffer::<MidiMsg>::new(MIDI_QUEUE);
+            let (ptx, prx) = rtrb::RingBuffer::<Played>::new(MIDI_QUEUE);
             let shared = Arc::new(Shared::new());
             let engine = Engine::new(project.clone(), sample_rate as f32);
+            let io = Io { rx, garbage: gtx, midi: mrx, played: ptx, shared: shared.clone() };
             let built = match format {
-                SampleFormat::F32 => build::<f32>(&device, &config, engine, rx, gtx, shared.clone()),
-                SampleFormat::I16 => build::<i16>(&device, &config, engine, rx, gtx, shared.clone()),
-                SampleFormat::I32 => build::<i32>(&device, &config, engine, rx, gtx, shared.clone()),
-                SampleFormat::F64 => build::<f64>(&device, &config, engine, rx, gtx, shared.clone()),
+                SampleFormat::F32 => build::<f32>(&device, &config, engine, io),
+                SampleFormat::I16 => build::<i16>(&device, &config, engine, io),
+                SampleFormat::I32 => build::<i32>(&device, &config, engine, io),
+                SampleFormat::F64 => build::<f64>(&device, &config, engine, io),
                 other => Err(format!("unsupported sample format {other}")),
             };
             match built {
@@ -219,7 +231,7 @@ impl AudioHandle {
                         BufferSize::Fixed(n) => Some(n),
                         BufferSize::Default => None,
                     };
-                    return Ok(Self { _stream: stream, tx, garbage: grx, shared, sent: project, sample_rate, buffer_size, device_name, fell_back });
+                    return Ok(Self { _stream: stream, tx, garbage: grx, shared, midi_tx: Some(mtx), played: prx, sent: project, sample_rate, buffer_size, device_name, fell_back });
                 }
                 Err(e) => last_err = e,
             }
@@ -251,6 +263,18 @@ impl AudioHandle {
         }
     }
 
+    /// The producer for MIDI input (hand it to `MidiHub::set_sink`). Once per stream.
+    pub fn take_midi_input(&mut self) -> Option<rtrb::Producer<MidiMsg>> {
+        self.midi_tx.take()
+    }
+
+    /// Notes played from MIDI since the last call (for recording / display).
+    pub fn poll_played(&mut self, out: &mut Vec<Played>) {
+        while let Ok(p) = self.played.pop() {
+            out.push(p);
+        }
+    }
+
     pub fn shared(&self) -> &Shared {
         &self.shared
     }
@@ -261,14 +285,16 @@ impl AudioHandle {
     }
 }
 
-fn build<T>(
-    device: &cpal::Device,
-    config: &StreamConfig,
-    mut engine: Engine,
-    mut rx: rtrb::Consumer<Command>,
-    mut garbage: rtrb::Producer<Box<Update>>,
+/// Everything the audio callback owns besides the engine.
+struct Io {
+    rx: rtrb::Consumer<Command>,
+    garbage: rtrb::Producer<Box<Update>>,
+    midi: rtrb::Consumer<MidiMsg>,
+    played: rtrb::Producer<Played>,
     shared: Arc<Shared>,
-) -> Result<cpal::Stream, String>
+}
+
+fn build<T>(device: &cpal::Device, config: &StreamConfig, mut engine: Engine, io: Io) -> Result<cpal::Stream, String>
 where
     T: SizedSample + FromSample<f32>,
 {
@@ -276,6 +302,8 @@ where
     let sr = config.sample_rate as f64;
     let mut l = vec![0.0f32; SCRATCH];
     let mut r = vec![0.0f32; SCRATCH];
+    let Io { mut rx, mut garbage, mut midi, mut played, shared } = io;
+    let mut router = MidiRouter::default();
     let err_shared = shared.clone();
     let stream = device
         .build_output_stream(
@@ -300,6 +328,14 @@ where
                         Command::Panic => engine.panic(),
                         Command::TestTone => engine.test_tone(),
                     }
+                }
+                let target = shared.midi_target.load(Ordering::Relaxed);
+                while let Ok(msg) = midi.pop() {
+                    let tick = engine.position();
+                    router.route(msg, target, |channel, key, vel, on| {
+                        engine.live_note(channel, key, vel, on);
+                        let _ = played.push(Played { channel, key, vel, on, tick });
+                    });
                 }
                 let frames = data.len() / channels.max(1);
                 let mut done = 0;

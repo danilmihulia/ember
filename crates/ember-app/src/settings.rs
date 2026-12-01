@@ -116,7 +116,8 @@ pub fn window(app: &mut EmberApp, ctx: &egui::Context) {
     }
     let mut open = true;
     let mut apply = false;
-    egui::Window::new("Audio Settings").open(&mut open).resizable(false).collapsible(false).show(ctx, |ui| {
+    let mut midi_toggle: Option<(String, bool)> = None;
+    egui::Window::new("Audio & MIDI Settings").open(&mut open).resizable(false).collapsible(false).show(ctx, |ui| {
         let st = &mut app.settings;
         egui::Grid::new("audio_grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
             ui.label("Output");
@@ -159,6 +160,27 @@ pub fn window(app: &mut EmberApp, ctx: &egui::Context) {
         });
         ui.label(RichText::new("Smaller buffer = lower latency but more CPU. If you hear crackles, increase it.").small().color(theme::TEXT_DIM));
         ui.separator();
+        ui.label(RichText::new("MIDI inputs").strong());
+        if app.midi.ports.is_empty() {
+            ui.label(RichText::new("No MIDI keyboards or controllers found. Plug one in — it is picked up automatically.").color(theme::TEXT_DIM));
+        }
+        let connected = app.midi.hub.connected();
+        for port in app.midi.ports.clone() {
+            let mut on = !app.audio_config.midi_disabled.contains(&port);
+            ui.horizontal(|ui| {
+                if ui.checkbox(&mut on, &port).changed() {
+                    midi_toggle = Some((port.clone(), on));
+                }
+                if on && !connected.contains(&port) {
+                    ui.label(RichText::new("not connected").small().color(theme::WARN));
+                }
+            });
+        }
+        if let Some(e) = &app.midi.hub.error {
+            ui.label(RichText::new(format!("MIDI error: {e}")).small().color(theme::BAD));
+        }
+        ui.label(RichText::new("Keyboards play the selected channel. Sustain pedal supported.").small().color(theme::TEXT_DIM));
+        ui.separator();
         if let Some(a) = &app.audio {
             let lat = a.latency_ms().map(|m| format!(" · {m:.1} ms")).unwrap_or_default();
             ui.label(RichText::new(format!("Running: {} · {} Hz{lat}", a.device_name, a.sample_rate)).color(theme::GOOD));
@@ -168,6 +190,7 @@ pub fn window(app: &mut EmberApp, ctx: &egui::Context) {
         ui.horizontal(|ui| {
             if ui.button("Refresh devices").clicked() {
                 app.settings.refresh();
+                app.midi.rescan_now();
             }
             if ui.button("Test tone").clicked() {
                 app.send(Command::TestTone);
@@ -177,6 +200,19 @@ pub fn window(app: &mut EmberApp, ctx: &egui::Context) {
             }
         });
     });
+    if let Some((port, on)) = midi_toggle {
+        // MIDI choices apply at once, independent of the audio draft.
+        for cfg in [&mut app.audio_config, &mut app.settings.draft] {
+            cfg.midi_disabled.retain(|p| p != &port);
+            if !on {
+                cfg.midi_disabled.push(port.clone());
+            }
+        }
+        app.midi.rescan_now();
+        if let Err(e) = save_audio_config(&app.audio_config) {
+            app.status = format!("Settings not saved: {e}");
+        }
+    }
     if apply {
         let cfg = app.settings.draft.clone();
         restart_audio(app, &cfg);

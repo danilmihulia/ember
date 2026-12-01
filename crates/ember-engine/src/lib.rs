@@ -3,6 +3,7 @@
 pub mod audio;
 pub mod demo;
 pub mod engine;
+pub mod midi;
 pub mod project;
 pub mod render;
 pub mod wav;

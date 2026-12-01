@@ -47,6 +47,7 @@ pub struct EmberApp {
     pub playlist: crate::playlist::PlaylistState,
     pub settings: crate::settings::SettingsState,
     pub audio_config: ember_engine::audio::AudioConfig,
+    pub midi: crate::record::MidiState,
     last_edit: (u64, std::time::Instant),
     preview_offs: Vec<(std::time::Instant, u32, u8)>,
     /// Dev tool: EMBER_SCREENSHOT=<dir> captures every view to PPM and quits.
@@ -89,6 +90,7 @@ impl EmberApp {
             playlist: Default::default(),
             settings: Default::default(),
             audio_config,
+            midi: Default::default(),
             last_edit: (0, std::time::Instant::now()),
             preview_offs: vec![],
             shot: std::env::var_os("EMBER_SCREENSHOT").map(|d| (std::path::PathBuf::from(d), 0, 0)),
@@ -325,7 +327,7 @@ impl EmberApp {
                     self.export();
                     ui.close();
                 }
-                if ui.button("Audio settings…").clicked() {
+                if ui.button("Audio & MIDI settings…").clicked() {
                     self.open_settings();
                     ui.close();
                 }
@@ -340,6 +342,16 @@ impl EmberApp {
             if ui.add(egui::Button::new(RichText::new(play_txt).strong()).fill(if playing { theme::ACCENT_DIM } else { theme::SURFACE })).clicked() {
                 self.toggle_play();
             }
+            let armed = self.midi.armed;
+            let rec = egui::Button::new(RichText::new("Rec").strong().color(if armed { theme::TEXT } else { theme::BAD })).fill(if armed { theme::BAD } else { theme::SURFACE });
+            if ui.add(rec).on_hover_text("Record from a MIDI keyboard into the current pattern (overdub). Pressing it while stopped also starts playback.").clicked() {
+                self.midi.armed = !armed;
+                if self.midi.armed && !playing {
+                    self.sync_mode();
+                    self.send(Command::Play);
+                }
+            }
+            ui.toggle_value(&mut self.midi.quantize, "Q").on_hover_text("Quantize recorded notes to 1/16");
             if ui.selectable_label(!self.song_mode, "Pattern").clicked() {
                 self.song_mode = false;
                 self.sync_mode();
@@ -413,9 +425,13 @@ impl EmberApp {
             let beat = ((t % BAR_TICKS as f64) / PPQ as f64) as u32 + 1;
             ui.label(RichText::new(format!("{bar:>3}.{beat}")).monospace().color(theme::TEXT));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Audio").on_hover_text("Audio settings: device, sample rate, buffer").clicked() {
+                if ui.button("Audio").on_hover_text("Audio & MIDI settings: devices, sample rate, buffer, keyboards").clicked() {
                     self.open_settings();
                 }
+                let ports = self.midi.hub.connected();
+                let col = if self.midi.active() { theme::ACCENT } else if ports.is_empty() { theme::TEXT_DIM.gamma_multiply(0.5) } else { theme::TEXT_DIM };
+                let tip = if ports.is_empty() { "No MIDI keyboard connected".to_string() } else { format!("MIDI in: {}\nPlays the selected channel", ports.join(", ")) };
+                ui.label(RichText::new("MIDI").small().strong().color(col)).on_hover_text(tip);
                 if let Some(a) = &self.audio {
                     let (l, r, _) = a.shared().meter(0);
                     let (dl, dr) = self.meter_disp.first().copied().unwrap_or((l, r));
@@ -513,6 +529,7 @@ impl eframe::App for EmberApp {
         self.update_meters();
         self.release_previews();
         crate::settings::watch_device(self);
+        crate::record::tick(self);
         crate::settings::window(self, &ctx);
 
         egui::Panel::top("transport").show(ui, |ui| {

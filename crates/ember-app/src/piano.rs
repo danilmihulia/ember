@@ -58,6 +58,7 @@ pub fn show(app: &mut EmberApp, ui: &mut egui::Ui) {
     let Some(pattern) = app.project.pattern(app.current_pattern) else { return };
     let pat_ticks = pattern.len_ticks();
     let pat_name = pattern.name.clone();
+    let held = app.midi.held;
 
     // Toolbar
     ui.horizontal(|ui| {
@@ -123,7 +124,8 @@ pub fn show(app: &mut EmberApp, ui: &mut egui::Ui) {
             }
             // Keyboard
             let k = Rect::from_min_size(Pos2::new(origin.x, y), egui::vec2(KEYS_W - 2.0, KEY_H - 1.0));
-            painter.rect_filled(k, 1.0, if is_black(key) { Color32::from_gray(30) } else { Color32::from_gray(200) });
+            let key_col = if held[key as usize & 127] { theme::ACCENT } else if is_black(key) { Color32::from_gray(30) } else { Color32::from_gray(200) };
+            painter.rect_filled(k, 1.0, key_col);
             if key % 12 == 0 {
                 painter.text(Pos2::new(k.right() - 3.0, k.center().y), Align2::RIGHT_CENTER, key_name(key), FontId::proportional(10.0), Color32::from_gray(40));
             }
