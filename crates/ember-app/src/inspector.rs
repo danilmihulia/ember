@@ -16,6 +16,70 @@ pub fn show(app: &mut EmberApp, ui: &mut egui::Ui) {
     match app.selection {
         Selection::Channel(id) => channel(app, ui, id),
         Selection::Track(t) => track(app, ui, t),
+        Selection::Audio(id) => audio_clip(app, ui, id),
+    }
+}
+
+fn audio_clip(app: &mut EmberApp, ui: &mut egui::Ui, id: u32) {
+    let Some(c) = app.project.audio_clips.iter().find(|c| c.id == id).cloned() else {
+        ui.label("Clip removed.");
+        return;
+    };
+    let mut c2 = c.clone();
+    heading(ui, "Audio clip");
+    ui.horizontal(|ui| {
+        ui.label("Name");
+        ui.text_edit_singleline(&mut c2.name);
+    });
+    ui.label(RichText::new(c.file.display().to_string()).small().color(theme::TEXT_DIM));
+    if c.data.is_none() {
+        ui.label(RichText::new("File not found — move it back or re-import.").color(theme::BAD));
+    }
+    let tps = app.project.ticks_per_second();
+    let clip_secs = (c.len as f64 / tps) as f32;
+    ui.label(RichText::new(format!("Length {clip_secs:.2} s · source {:.2} s · starts {:.2} s into the file", c.source_seconds(), c.offset)).small().color(theme::TEXT_DIM));
+    let mut changed = c2.name != c.name;
+    changed |= param(ui, "Gain", &mut c2.gain_db, -36.0..=12.0, " dB");
+    let max_fade = clip_secs.max(0.01);
+    changed |= param(ui, "Fade in", &mut c2.fade_in, 0.0..=max_fade, " s");
+    changed |= param(ui, "Fade out", &mut c2.fade_out, 0.0..=max_fade, " s");
+    changed |= toggle(ui, "Mute", &mut c2.mute);
+    ui.horizontal(|ui| {
+        ui.label("Mixer");
+        let names: Vec<String> = app.project.mixer.iter().enumerate().map(|(i, m)| if i == 0 { "Master".to_string() } else { format!("{i}: {}", m.name) }).collect();
+        let cur = names.get(c2.mixer_track).cloned().unwrap_or_default();
+        egui::ComboBox::from_id_salt("clip_mixer").selected_text(cur).show_ui(ui, |ui| {
+            for (i, n) in names.iter().enumerate() {
+                if ui.selectable_label(c2.mixer_track == i, n).clicked() {
+                    c2.mixer_track = i;
+                    changed = true;
+                }
+            }
+        });
+    });
+    ui.add_space(8.0);
+    let mut remove = false;
+    ui.horizontal(|ui| {
+        if ui.button("Open mixer track").clicked() {
+            app.selection = Selection::Track(c2.mixer_track);
+        }
+        if ui.button("Remove clip").clicked() {
+            remove = true;
+        }
+    });
+    if remove {
+        app.checkpoint();
+        app.project.audio_clips.retain(|x| x.id != id);
+        app.selection = Selection::Track(0);
+        app.touch();
+        return;
+    }
+    if changed {
+        app.edit(9000 + id as u64, move |p| {
+            if let Some(x) = p.audio_clip_mut(id) {
+                *x = c2;
+            }
+        });
     }
 }
 

@@ -150,6 +150,54 @@ pub struct Clip {
     pub len: u32,
 }
 
+/// A piece of a recorded / imported audio file on the playlist.
+/// Plays in real time (no time-stretch yet): position inside the source is
+/// `offset + (song_time - start)` in seconds.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AudioClip {
+    pub id: u32,
+    pub name: String,
+    pub file: PathBuf,
+    /// Playlist row.
+    pub track: usize,
+    /// Mixer insert the audio goes to.
+    pub mixer_track: usize,
+    /// Ticks from song start.
+    pub start: u32,
+    /// Visible length in ticks.
+    pub len: u32,
+    /// Seconds skipped at the start of the file (left trim).
+    pub offset: f64,
+    pub gain_db: f32,
+    /// Seconds.
+    pub fade_in: f32,
+    pub fade_out: f32,
+    pub mute: bool,
+    #[serde(skip)]
+    pub data: Option<Arc<SampleData>>,
+}
+
+impl AudioClip {
+    /// Source length in seconds (0 when not loaded).
+    pub fn source_seconds(&self) -> f64 {
+        self.data.as_ref().map(|d| d.frames() as f64 / d.sample_rate as f64).unwrap_or(0.0)
+    }
+
+    /// Gain at `t` seconds from the clip start (fades included), `clip_secs` = visible length.
+    #[inline]
+    pub fn gain_at(&self, t: f64, clip_secs: f64, base: f32) -> f32 {
+        let mut g = base;
+        if self.fade_in > 0.0 && t < self.fade_in as f64 {
+            g *= (t / self.fade_in as f64) as f32;
+        }
+        let left = clip_secs - t;
+        if self.fade_out > 0.0 && left < self.fade_out as f64 {
+            g *= (left.max(0.0) / self.fade_out as f64) as f32;
+        }
+        g
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct FxSlot {
     pub id: u32,
@@ -179,6 +227,8 @@ pub struct Project {
     pub patterns: Vec<Pattern>,
     pub playlist: Vec<Clip>,
     pub playlist_rows: usize,
+    #[serde(default)]
+    pub audio_clips: Vec<AudioClip>,
     pub mixer: Vec<MixerTrack>,
     pub next_id: u32,
 }
@@ -200,6 +250,7 @@ impl Project {
             patterns: vec![],
             playlist: vec![],
             playlist_rows: 8,
+            audio_clips: vec![],
             mixer: vec![],
             next_id: 1,
         };
@@ -229,6 +280,34 @@ impl Project {
             effects: vec![],
         });
         self.mixer.len() - 1
+    }
+
+    /// Place an audio file on the playlist at `start` ticks; length = the whole file.
+    pub fn add_audio_clip(&mut self, file: PathBuf, data: Arc<SampleData>, track: usize, start: u32, mixer_track: usize) -> u32 {
+        let id = self.alloc_id();
+        let secs = data.frames() as f64 / data.sample_rate as f64;
+        let len = ((secs * self.ticks_per_second()).round() as u32).max(1);
+        let name = file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Audio".into());
+        self.audio_clips.push(AudioClip {
+            id,
+            name,
+            file,
+            track,
+            mixer_track: mixer_track.min(self.mixer.len().saturating_sub(1)),
+            start,
+            len,
+            offset: 0.0,
+            gain_db: 0.0,
+            fade_in: 0.0,
+            fade_out: 0.0,
+            mute: false,
+            data: Some(data),
+        });
+        id
+    }
+
+    pub fn audio_clip_mut(&mut self, id: u32) -> Option<&mut AudioClip> {
+        self.audio_clips.iter_mut().find(|c| c.id == id)
     }
 
     pub fn add_pattern(&mut self, name: &str) -> u32 {
@@ -286,7 +365,9 @@ impl Project {
 
     /// Song length in ticks (end of last clip), at least one bar.
     pub fn song_len_ticks(&self) -> u32 {
-        self.playlist.iter().map(|c| c.start + c.len).max().unwrap_or(0).max(BAR_TICKS)
+        let p = self.playlist.iter().map(|c| c.start + c.len).max().unwrap_or(0);
+        let a = self.audio_clips.iter().map(|c| c.start + c.len).max().unwrap_or(0);
+        p.max(a).max(BAR_TICKS)
     }
 
     pub fn ticks_per_second(&self) -> f64 {
@@ -308,6 +389,22 @@ impl Project {
                 }
             }
         }
+        // Audio clips: each file is loaded once, even if cut into many clips.
+        let mut cache: Vec<(PathBuf, Arc<SampleData>)> = self.audio_clips.iter().filter_map(|c| c.data.clone().map(|d| (c.file.clone(), d))).collect();
+        for c in self.audio_clips.iter_mut().filter(|c| c.data.is_none()) {
+            if let Some((_, d)) = cache.iter().find(|(f, _)| *f == c.file) {
+                c.data = Some(d.clone());
+                continue;
+            }
+            match crate::wav::read_wav(&c.file) {
+                Ok(d) => {
+                    let d = Arc::new(d);
+                    cache.push((c.file.clone(), d.clone()));
+                    c.data = Some(d);
+                }
+                Err(e) => errors.push(format!("{}: {e}", c.name)),
+            }
+        }
         errors
     }
 
@@ -325,6 +422,9 @@ impl Project {
         }
         for ch in p.channels.iter_mut() {
             ch.mixer_track = ch.mixer_track.min(p.mixer.len() - 1);
+        }
+        for c in p.audio_clips.iter_mut() {
+            c.mixer_track = c.mixer_track.min(p.mixer.len() - 1);
         }
         Ok(p)
     }

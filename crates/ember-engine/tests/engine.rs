@@ -125,3 +125,87 @@ fn demo_is_sane_at_any_sample_rate() {
         assert!(r.left.iter().all(|x| x.is_finite()), "sr {sr}");
     }
 }
+
+// ---- Audio clips ---------------------------------------------------------
+
+fn dc_clip_project(f: impl FnOnce(&mut ember_engine::project::AudioClip)) -> Project {
+    use std::sync::Arc;
+    let mut p = Project::empty();
+    p.bpm = 120.0; // 192 ticks/s, 1 bar = 2 s
+    // 1 s of constant 0.5 at 44.1 kHz (engine runs at 48 kHz: resampled).
+    let data = Arc::new(ember_dsp::sample::SampleData::mono(44100.0, vec![0.5; 44100]));
+    let id = p.add_audio_clip("dc.wav".into(), data, 0, 384, 1);
+    f(p.audio_clip_mut(id).unwrap());
+    p
+}
+
+fn at(r: &ember_engine::render::Rendered, s: usize) -> f32 {
+    r.left[s]
+}
+
+#[test]
+fn audio_clip_plays_at_its_bar_resampled_and_routed() {
+    let p = dc_clip_project(|_| {});
+    assert_eq!(p.audio_clips[0].len, 192);
+    assert_eq!(p.song_len_ticks(), 576);
+    let r = render(&p, PlayMode::Song, 1, 0.0, 48000);
+    assert_eq!(r.left.len(), 144000);
+    assert!(r.left[..95990].iter().all(|x| x.abs() < 1e-6), "silent before the clip");
+    let on = first_onset(&r.left, 0, 0.1).unwrap();
+    assert!((on as i64 - 96000).abs() <= 2, "clip starts at {on}");
+    assert!((at(&r, 120000) - 0.5).abs() < 1e-3, "unity gain, got {}", at(&r, 120000));
+    assert!((r.right[120000] - 0.5).abs() < 1e-3);
+    // Pattern mode does not play the arrangement.
+    let r = render(&p, PlayMode::Pattern(p.patterns[0].id), 1, 0.0, 48000);
+    assert!(r.left.iter().all(|x| x.abs() < 1e-6));
+}
+
+#[test]
+fn audio_clip_gain_fades_trim_and_mute() {
+    let r = render(&dc_clip_project(|c| c.gain_db = -6.0206), PlayMode::Song, 1, 0.0, 48000);
+    assert!((at(&r, 120000) - 0.25).abs() < 1e-3);
+
+    let r = render(&dc_clip_project(|c| c.fade_in = 0.5), PlayMode::Song, 1, 0.0, 48000);
+    assert!((at(&r, 96000 + 12000) - 0.25).abs() < 2e-3, "half-way up the fade: {}", at(&r, 108000));
+    assert!((at(&r, 96000 + 30000) - 0.5).abs() < 1e-3);
+
+    let r = render(&dc_clip_project(|c| c.fade_out = 0.5), PlayMode::Song, 1, 0.0, 48000);
+    assert!((at(&r, 144000 - 12000) - 0.25).abs() < 2e-3, "fade out: {}", at(&r, 132000));
+
+    // Left trim by 0.5 s: the source runs out half-way through the clip.
+    let r = render(&dc_clip_project(|c| c.offset = 0.5), PlayMode::Song, 1, 0.0, 48000);
+    assert!((at(&r, 96000 + 20000) - 0.5).abs() < 1e-3);
+    assert!(at(&r, 96000 + 26000).abs() < 1e-6);
+
+    let r = render(&dc_clip_project(|c| c.mute = true), PlayMode::Song, 1, 0.0, 48000);
+    assert!(r.left.iter().all(|x| x.abs() < 1e-6));
+
+    // Routed into a muted insert -> silent.
+    let mut p = dc_clip_project(|_| {});
+    p.mixer[1].mute = true;
+    let r = render(&p, PlayMode::Song, 1, 0.0, 48000);
+    assert!(r.left.iter().all(|x| x.abs() < 1e-6));
+}
+
+#[test]
+fn audio_clips_save_load_and_share_file_data() {
+    let dir = std::env::temp_dir().join(format!("ember-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let wav = dir.join("loop.wav");
+    let tone: Vec<f32> = (0..48000).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();
+    ember_engine::wav::write_wav(&wav, &tone, &tone, 48000).unwrap();
+    let data = std::sync::Arc::new(ember_engine::wav::read_wav(&wav).unwrap());
+    let mut p = Project::empty();
+    p.add_audio_clip(wav.clone(), data.clone(), 0, 0, 1);
+    p.add_audio_clip(wav.clone(), data, 1, 384, 2);
+    let mut q = Project::from_json(&p.to_json()).unwrap();
+    assert!(q.audio_clips.iter().all(|c| c.data.is_none()), "audio is not stored in the project file");
+    assert!(q.resolve_samples().is_empty());
+    let (a, b) = (q.audio_clips[0].data.clone().unwrap(), q.audio_clips[1].data.clone().unwrap());
+    assert!(std::sync::Arc::ptr_eq(&a, &b), "one file loaded once");
+    assert_eq!(a.frames(), 48000);
+    // Old project files without audio clips still load.
+    let old = p.to_json().replace("\"audio_clips\"", "\"_ignored\"");
+    assert!(Project::from_json(&old).unwrap().audio_clips.is_empty());
+    std::fs::remove_dir_all(&dir).ok();
+}

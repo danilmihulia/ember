@@ -548,6 +548,48 @@ impl Engine {
         }
     }
 
+    fn mix_audio_clips(&mut self, a: f64, loop_len: f64, ticks_per_sample: f64, n: usize) {
+        let tps = self.project.ticks_per_second();
+        let b = a + n as f64 * ticks_per_sample;
+        for clip in &self.project.audio_clips {
+            let Some(data) = &clip.data else { continue };
+            if clip.mute {
+                continue;
+            }
+            let (cs, ce) = (clip.start as f64, (clip.start + clip.len) as f64);
+            // Skip clips outside this block (a wrapped block also covers [0, b - loop_len)).
+            let wraps = b > loop_len;
+            let hit = (ce > a && cs < b) || (wraps && cs < b - loop_len);
+            if !hit {
+                continue;
+            }
+            let ti = clip.mixer_track.min(self.tracks.len().saturating_sub(1));
+            let Some(t) = self.tracks.get_mut(ti) else { continue };
+            let base = db_to_gain(clip.gain_db);
+            let clip_secs = clip.len as f64 / tps;
+            let src_sr = data.sample_rate as f64;
+            let src_end = data.frames() as f64;
+            for i in 0..n {
+                let mut tick = a + i as f64 * ticks_per_sample;
+                if tick >= loop_len {
+                    tick -= loop_len;
+                }
+                if tick < cs || tick >= ce {
+                    continue;
+                }
+                let secs = (tick - cs) / tps;
+                let pos = (clip.offset + secs) * src_sr;
+                if pos >= src_end {
+                    continue;
+                }
+                let (l, r) = data.read(pos);
+                let g = clip.gain_at(secs, clip_secs, base);
+                t.in_l[i] += l * g;
+                t.in_r[i] += r * g;
+            }
+        }
+    }
+
     /// Render audio. Buffers may be any length.
     pub fn render(&mut self, out_l: &mut [f32], out_r: &mut [f32]) {
         let n = out_l.len().min(out_r.len());
@@ -566,6 +608,8 @@ impl Engine {
         let samples_per_tick = 1.0 / ticks_per_sample;
         self.events.clear();
 
+        // Where this block starts in song time (for audio clips).
+        let mut clip_window: Option<(f64, f64)> = None;
         // 1. Sequencer: gather events for this block.
         if self.playing {
             let len = self.loop_len().max(1.0);
@@ -576,6 +620,9 @@ impl Engine {
             let a = self.pos;
             let b = a + block_ticks;
             let elapsed0 = self.elapsed;
+            if self.mode == PlayMode::Song {
+                clip_window = Some((a, len));
+            }
             if b <= len {
                 self.collect_range(a, b, 0, samples_per_tick, elapsed0);
             } else {
@@ -652,6 +699,11 @@ impl Engine {
             ramp_add(&c.l[..n], &mut t.in_l[..n], c.gain.0, target.0);
             ramp_add(&c.r[..n], &mut t.in_r[..n], c.gain.1, target.1);
             c.gain = target;
+        }
+
+        // 3b. Audio clips (song mode) straight into their mixer inputs.
+        if let Some((a, loop_len)) = clip_window {
+            self.mix_audio_clips(a, loop_len, ticks_per_sample, n);
         }
 
         // 4. Insert tracks (1..): effects, fader, sum to master input.

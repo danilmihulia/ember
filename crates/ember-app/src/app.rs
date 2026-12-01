@@ -23,6 +23,8 @@ pub enum View {
 pub enum Selection {
     Channel(u32),
     Track(usize),
+    /// Audio clip on the playlist (by id).
+    Audio(u32),
 }
 
 pub struct EmberApp {
@@ -147,6 +149,11 @@ impl EmberApp {
         }
         if let Selection::Channel(id) = self.selection {
             if self.project.channel_index(id).is_none() {
+                self.selection = Selection::Track(0);
+            }
+        }
+        if let Selection::Audio(id) = self.selection {
+            if !self.project.audio_clips.iter().any(|c| c.id == id) {
                 self.selection = Selection::Track(0);
             }
         }
@@ -530,6 +537,7 @@ impl eframe::App for EmberApp {
         self.release_previews();
         crate::settings::watch_device(self);
         crate::record::tick(self);
+        crate::playlist::handle_drops(self, &ctx);
         crate::settings::window(self, &ctx);
 
         egui::Panel::top("transport").show(ui, |ui| {
