@@ -48,5 +48,35 @@ fn main() {
         }
         write(name, &l);
     }
-    println!("wrote {}/tune_*.wav", dir.display());
+    // Noisy "home recording": hiss, a breath in each pause, a harsh "s" at each phrase start.
+    let mut rng = ember_dsp::util::Rng::new(1);
+    let mut hp = Biquad::default();
+    hp.set(BiquadKind::HighPass, sr, 5500.0, 0.707, 0.0);
+    let mut bp = Biquad::default();
+    bp.set(BiquadKind::LowPass, sr, 3000.0, 0.5, 0.0);
+    let lead = sr as usize; // 1 s of room tone first
+    let noisy: Vec<f32> = (0..n + lead)
+        .map(|i| {
+            let t = i as f32 / sr - 1.0;
+            let hiss = (rng.next_f32() * 2.0 - 1.0) * 0.006;
+            let phrase_t = t.rem_euclid(2.0);
+            let voice = if t >= 0.0 && phrase_t < 1.6 { dry[(t * sr) as usize % n] } else { 0.0 };
+            let breath = if t >= 0.0 && (1.7..1.95).contains(&phrase_t) { bp.process(rng.next_f32() * 2.0 - 1.0) * 0.05 } else { 0.0 };
+            let ess = if t >= 0.0 && phrase_t < 0.12 { hp.process(rng.next_f32() * 2.0 - 1.0) * 0.25 } else { 0.0 };
+            voice + hiss + breath + ess
+        })
+        .collect();
+    write("clean_0_noisy.wav", &noisy);
+    let mut l = noisy.clone();
+    let mut r = noisy.clone();
+    let mut clean = ember_dsp::effects::Clean::new(sr);
+    let mut deess = ember_dsp::effects::DeEss::new(sr);
+    let cp = ember_dsp::effects::CleanParams { reduction: 18.0, sensitivity: 0.5, breath: 12.0 };
+    let dp = ember_dsp::effects::DeEssParams { threshold: -32.0, ..Default::default() };
+    for (a, b) in l.chunks_mut(256).zip(r.chunks_mut(256)) {
+        clean.process(&cp, a, b);
+        deess.process(&dp, a, b);
+    }
+    write("clean_1_cleaned.wav", &l);
+    println!("wrote {}/tune_*.wav and clean_*.wav", dir.display());
 }

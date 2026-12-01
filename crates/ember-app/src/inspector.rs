@@ -353,6 +353,29 @@ fn effect_ui(ui: &mut egui::Ui, idx: usize, p: &mut EffectParams, tracks: &[Stri
         EffectParams::Delay(e) => c = delay_ui(ui, e),
         EffectParams::Limiter(e) => c = limiter_ui(ui, e),
         EffectParams::Tune(e) => c = tune_ui(ui, e),
+        EffectParams::DeEss(e) => {
+            c |= param_log(ui, "Frequency", &mut e.freq, 2000.0..=14000.0, " Hz");
+            c |= param(ui, "Threshold", &mut e.threshold, -60.0..=0.0, " dB");
+            c |= param(ui, "Range", &mut e.range, 0.0..=24.0, " dB");
+            c |= toggle(ui, "Split band (only the highs)", &mut e.split);
+            c |= toggle(ui, "Listen (hear the esses)", &mut e.listen);
+        }
+        EffectParams::Gate(e) => {
+            c |= param(ui, "Threshold", &mut e.threshold, -80.0..=0.0, " dB");
+            c |= param(ui, "Ratio", &mut e.ratio, 1.0..=20.0, ":1");
+            c |= param(ui, "Range", &mut e.range, 0.0..=80.0, " dB");
+            c |= param_log(ui, "Attack", &mut e.attack, 0.05..=50.0, " ms");
+            c |= param_log(ui, "Hold", &mut e.hold, 1.0..=500.0, " ms");
+            c |= param_log(ui, "Release", &mut e.release, 5.0..=2000.0, " ms");
+            c |= param_log(ui, "Detector HP", &mut e.sidechain_hp, 20.0..=2000.0, " Hz");
+            ui.label(RichText::new("Ratio 2–4 = gentle expander, 20 = hard gate").small().color(theme::TEXT_DIM));
+        }
+        EffectParams::Clean(e) => {
+            c |= param(ui, "Noise reduction", &mut e.reduction, 0.0..=30.0, " dB");
+            c |= param(ui, "Sensitivity", &mut e.sensitivity, 0.0..=1.0, "");
+            c |= param(ui, "Breath reduction", &mut e.breath, 0.0..=30.0, " dB");
+            ui.label(RichText::new("Learns the noise by itself from pauses. A second of silence before singing helps.").small().color(theme::TEXT_DIM));
+        }
     });
     c
 }

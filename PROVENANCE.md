@@ -35,6 +35,10 @@ were used.
 | `engine.rs` | Block rendering split at event offsets (sample-accurate) | Standard audio-engine practice |
 | `pitch.rs` | YIN pitch detection (difference function, cumulative-mean normalisation, threshold, parabolic interpolation) | A. de Cheveigné, H. Kawahara, "YIN, a fundamental frequency estimator for speech and music" (JASA 2002) |
 | `effects/tune.rs` Ember Tune | Nearest-scale-note correction with smoothing (our design) + TD-PSOLA pitch shifting with Hann grains | E. Moulines, F. Charpentier, "Pitch-synchronous waveform processing techniques for text-to-speech synthesis using diphones" (Speech Communication 1990); the 1980s–90s PSOLA patents have expired. Hysteresis, humanize and voiced/unvoiced crossfade are our own |
+| `fft.rs` | Iterative radix-2 Cooley–Tukey FFT; STFT with Hann windows, 75% overlap-add | J. W. Cooley, J. W. Tukey (1965); textbook |
+| `effects/clean.rs` Ember Clean | Minimum-statistics noise floor (sub-window minima, bias factor) + spectral gating with floor, temporal release and max-over-neighbours smoothing; breath = flat, quiet frames | R. Martin, "Noise power spectral density estimation based on optimal smoothing and minimum statistics" (IEEE TSAP 2001), simplified; spectral subtraction/Wiener gain (S. Boll 1979). Breath detector is our own |
+| `effects/deess.rs` | Band-limited envelope detector, complementary high-band reduction (dynamic EQ) | Textbook dynamics processing |
+| `effects/gate.rs` | Downward expander/gate with hold and hysteresis, high-passed detector | Textbook dynamics processing |
 | `midi.rs` | MIDI 1.0 message parsing, sustain-pedal note holding | MIDI 1.0 specification (public) |
 | `take.rs`, comping | Latency-compensated take placement, split-and-mute comping with short boundary fades | Standard recording practice; our own implementation |
 

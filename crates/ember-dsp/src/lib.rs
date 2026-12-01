@@ -5,6 +5,7 @@
 
 pub mod effects;
 pub mod env;
+pub mod fft;
 pub mod filter;
 pub mod instruments;
 pub mod kit;

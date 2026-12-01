@@ -3,9 +3,12 @@
 //! `EffectParams` is the serializable description stored in a project;
 //! `EffectRt` is the runtime state (buffers, filter memory) built from it.
 
+pub mod clean;
 pub mod comp;
+pub mod deess;
 pub mod delay;
 pub mod eq;
+pub mod gate;
 pub mod limiter;
 pub mod reverb;
 pub mod sat;
@@ -18,6 +21,9 @@ pub use limiter::{Limiter, LimiterParams};
 pub use reverb::{Reverb, ReverbParams};
 pub use sat::{Sat, SatMode, SatParams};
 pub use tune::{Scale, Tune, TuneParams};
+pub use clean::{Clean, CleanParams};
+pub use deess::{DeEss, DeEssParams};
+pub use gate::{Gate, GateParams};
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum EffectParams {
@@ -28,6 +34,9 @@ pub enum EffectParams {
     Delay(DelayParams),
     Limiter(LimiterParams),
     Tune(TuneParams),
+    DeEss(DeEssParams),
+    Gate(GateParams),
+    Clean(CleanParams),
 }
 
 /// Stable discriminant, used to check whether runtime state can be reused.
@@ -40,11 +49,24 @@ pub enum EffectKind {
     Delay,
     Limiter,
     Tune,
+    DeEss,
+    Gate,
+    Clean,
 }
 
 impl EffectKind {
-    pub const ALL: [EffectKind; 7] =
-        [EffectKind::Tune, EffectKind::Eq, EffectKind::Comp, EffectKind::Sat, EffectKind::Reverb, EffectKind::Delay, EffectKind::Limiter];
+    pub const ALL: [EffectKind; 10] = [
+        EffectKind::Tune,
+        EffectKind::Clean,
+        EffectKind::Gate,
+        EffectKind::DeEss,
+        EffectKind::Eq,
+        EffectKind::Comp,
+        EffectKind::Sat,
+        EffectKind::Reverb,
+        EffectKind::Delay,
+        EffectKind::Limiter,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -55,6 +77,9 @@ impl EffectKind {
             EffectKind::Delay => "Delay",
             EffectKind::Limiter => "Limiter",
             EffectKind::Tune => "Ember Tune",
+            EffectKind::DeEss => "De-esser",
+            EffectKind::Gate => "Gate",
+            EffectKind::Clean => "Ember Clean",
         }
     }
 
@@ -67,6 +92,9 @@ impl EffectKind {
             EffectKind::Delay => EffectParams::Delay(Default::default()),
             EffectKind::Limiter => EffectParams::Limiter(Default::default()),
             EffectKind::Tune => EffectParams::Tune(Default::default()),
+            EffectKind::DeEss => EffectParams::DeEss(Default::default()),
+            EffectKind::Gate => EffectParams::Gate(Default::default()),
+            EffectKind::Clean => EffectParams::Clean(Default::default()),
         }
     }
 }
@@ -81,6 +109,9 @@ impl EffectParams {
             EffectParams::Delay(_) => EffectKind::Delay,
             EffectParams::Limiter(_) => EffectKind::Limiter,
             EffectParams::Tune(_) => EffectKind::Tune,
+            EffectParams::DeEss(_) => EffectKind::DeEss,
+            EffectParams::Gate(_) => EffectKind::Gate,
+            EffectParams::Clean(_) => EffectKind::Clean,
         }
     }
 
@@ -107,6 +138,9 @@ pub enum EffectRt {
     Delay(Delay),
     Limiter(Limiter),
     Tune(Box<Tune>),
+    DeEss(DeEss),
+    Gate(Gate),
+    Clean(Box<Clean>),
 }
 
 impl EffectRt {
@@ -120,6 +154,9 @@ impl EffectRt {
             EffectKind::Delay => EffectRt::Delay(Delay::new(sr)),
             EffectKind::Limiter => EffectRt::Limiter(Limiter::new(sr)),
             EffectKind::Tune => EffectRt::Tune(Box::new(Tune::new(sr))),
+            EffectKind::DeEss => EffectRt::DeEss(DeEss::new(sr)),
+            EffectKind::Gate => EffectRt::Gate(Gate::new(sr)),
+            EffectKind::Clean => EffectRt::Clean(Box::new(Clean::new(sr))),
         }
     }
 
@@ -132,6 +169,9 @@ impl EffectRt {
             EffectRt::Delay(_) => EffectKind::Delay,
             EffectRt::Limiter(_) => EffectKind::Limiter,
             EffectRt::Tune(_) => EffectKind::Tune,
+            EffectRt::DeEss(_) => EffectKind::DeEss,
+            EffectRt::Gate(_) => EffectKind::Gate,
+            EffectRt::Clean(_) => EffectKind::Clean,
         }
     }
 
@@ -139,6 +179,7 @@ impl EffectRt {
     pub fn latency(&self) -> usize {
         match self {
             EffectRt::Tune(t) => t.latency(),
+            EffectRt::Clean(c) => c.latency(),
             _ => 0,
         }
     }
@@ -148,6 +189,8 @@ impl EffectRt {
         match self {
             EffectRt::Comp(c) => c.gain_reduction_db(),
             EffectRt::Limiter(l) => l.gain_reduction_db(),
+            EffectRt::DeEss(d) => d.gain_reduction_db(),
+            EffectRt::Gate(g) => g.gain_reduction_db().min(24.0),
             _ => 0.0,
         }
     }
@@ -161,6 +204,9 @@ impl EffectRt {
             (EffectRt::Delay(e), EffectParams::Delay(p)) => e.process(p, ctx.bpm, l, r),
             (EffectRt::Limiter(e), EffectParams::Limiter(p)) => e.process(p, l, r),
             (EffectRt::Tune(e), EffectParams::Tune(p)) => e.process(p, l, r),
+            (EffectRt::DeEss(e), EffectParams::DeEss(p)) => e.process(p, l, r),
+            (EffectRt::Gate(e), EffectParams::Gate(p)) => e.process(p, l, r),
+            (EffectRt::Clean(e), EffectParams::Clean(p)) => e.process(p, l, r),
             _ => {} // kind mismatch: engine rebuilds state on next sync
         }
     }
