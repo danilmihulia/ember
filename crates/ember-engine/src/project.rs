@@ -693,6 +693,30 @@ impl Project {
         id
     }
 
+    /// Copy of a pattern (all notes) right after it, named "<name> 2".
+    pub fn duplicate_pattern(&mut self, id: u32) -> Option<u32> {
+        let i = self.patterns.iter().position(|p| p.id == id)?;
+        let mut copy = self.patterns[i].clone();
+        copy.id = self.alloc_id();
+        let base = copy.name.clone();
+        copy.name = (2..).map(|k| format!("{base} {k}")).find(|n| !self.patterns.iter().any(|p| &p.name == n)).unwrap_or(base);
+        let new_id = copy.id;
+        self.patterns.insert(i + 1, copy);
+        Some(new_id)
+    }
+
+    /// Delete a pattern and its playlist clips. The last pattern stays.
+    /// Returns the pattern to select next.
+    pub fn remove_pattern(&mut self, id: u32) -> Option<u32> {
+        if self.patterns.len() <= 1 {
+            return None;
+        }
+        let i = self.patterns.iter().position(|p| p.id == id)?;
+        self.patterns.remove(i);
+        self.playlist.retain(|c| c.pattern != id);
+        Some(self.patterns[i.min(self.patterns.len() - 1)].id)
+    }
+
     pub fn add_channel(&mut self, name: &str, instrument: Instrument, mixer_track: usize) -> u32 {
         let id = self.alloc_id();
         let step_key = match &instrument {

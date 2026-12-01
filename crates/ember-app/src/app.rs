@@ -474,6 +474,13 @@ impl EmberApp {
         }
     }
 
+    /// After the current pattern changed: in pattern mode, play the new one.
+    fn sync_pattern_mode(&mut self) {
+        if !self.song_mode {
+            self.sync_mode();
+        }
+    }
+
     pub fn open_settings(&mut self) {
         self.settings.draft = self.audio_config.clone();
         self.settings.refresh();
@@ -685,20 +692,58 @@ impl EmberApp {
             });
             if let Some(id) = new_sel {
                 self.current_pattern = id;
-                if !self.song_mode {
-                    self.sync_mode();
-                }
+                self.sync_pattern_mode();
             }
             if ui.button("+").on_hover_text("New pattern").clicked() {
                 self.checkpoint();
                 let n = self.project.patterns.len() + 1;
                 self.current_pattern = self.project.add_pattern(&format!("Pattern {n}"));
+                self.sync_pattern_mode();
             }
+            ui.menu_button("...", |ui| {
+                let cur = self.current_pattern;
+                if let Some(p) = self.project.pattern(cur) {
+                    let mut name = p.name.clone();
+                    ui.horizontal(|ui| {
+                        ui.label("Name");
+                        let e = ui.add(egui::TextEdit::singleline(&mut name).desired_width(140.0));
+                        if e.gained_focus() {
+                            self.checkpoint();
+                        }
+                        if e.changed() {
+                            if let Some(p) = self.project.pattern_mut(cur) {
+                                p.name = name;
+                            }
+                            self.touch();
+                        }
+                    });
+                }
+                if ui.button("Duplicate pattern").on_hover_text("A copy with all notes, to make a variation").clicked() {
+                    self.checkpoint();
+                    if let Some(id) = self.project.duplicate_pattern(cur) {
+                        self.current_pattern = id;
+                        self.sync_pattern_mode();
+                    }
+                    ui.close();
+                }
+                let used = self.project.playlist.iter().filter(|c| c.pattern == cur).count();
+                let tip = if used > 0 { format!("Also removes its {used} clip(s) from the playlist (Cmd+Z to undo)") } else { "Cmd+Z to undo".into() };
+                let can = self.project.patterns.len() > 1;
+                if ui.add_enabled(can, egui::Button::new(RichText::new("Delete pattern").color(theme::BAD))).on_hover_text(tip).clicked() {
+                    self.checkpoint();
+                    if let Some(next) = self.project.remove_pattern(cur) {
+                        self.current_pattern = next;
+                        self.sync_pattern_mode();
+                        self.status = "Pattern deleted (Cmd+Z to undo)".into();
+                    }
+                    ui.close();
+                }
+            });
             if let Some(p) = self.project.pattern(self.current_pattern) {
                 let mut steps = p.steps;
                 let before = steps;
                 egui::ComboBox::from_id_salt("pattern_len").selected_text(format!("{} steps", steps)).width(80.0).show_ui(ui, |ui| {
-                    for s in [16u32, 32, 64, 128] {
+                    for s in [16u32, 32, 64, 128, 256] {
                         ui.selectable_value(&mut steps, s, format!("{s} steps"));
                     }
                 });

@@ -818,3 +818,24 @@ fn muted_playlist_row_is_silent_and_saved() {
     let part = energy(&p);
     assert!(part > 0.0 && part <= full * 1.01);
 }
+
+#[test]
+fn duplicate_and_delete_patterns() {
+    let mut p = trap_demo();
+    let first = p.patterns[0].id;
+    let n = p.patterns.len();
+    let copy = p.duplicate_pattern(first).unwrap();
+    assert_eq!(p.patterns.len(), n + 1);
+    assert_eq!(p.patterns[1].id, copy, "copy right after the original");
+    assert_eq!(p.patterns[1].notes, p.patterns[0].notes);
+    assert_eq!(p.patterns[1].name, format!("{} 2", p.patterns[0].name));
+    let clips = p.playlist.iter().filter(|c| c.pattern == first).count();
+    assert!(clips > 0);
+    let before = p.playlist.len();
+    let next = p.remove_pattern(first).unwrap();
+    assert_eq!(next, copy);
+    assert_eq!(p.playlist.len(), before - clips, "its clips are gone too");
+    let mut one = Project::empty();
+    let only = one.patterns[0].id;
+    assert!(one.remove_pattern(only).is_none(), "the last pattern stays");
+}
