@@ -459,6 +459,18 @@ impl Project {
         id
     }
 
+    /// Copy an audio clip to `start` (same row); the copy is not part of a take group.
+    pub fn duplicate_audio_clip(&mut self, id: u32, start: u32) -> Option<u32> {
+        let mut c = self.audio_clips.iter().find(|c| c.id == id)?.clone();
+        c.id = self.alloc_id();
+        c.start = start;
+        c.group = 0;
+        c.lane = 0;
+        let new = c.id;
+        self.audio_clips.push(c);
+        Some(new)
+    }
+
     /// Cut an audio clip at `tick` (song time). Returns the id of the right half.
     pub fn split_audio_clip(&mut self, id: u32, tick: u32) -> Option<u32> {
         let tps = self.ticks_per_second();

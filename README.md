@@ -53,6 +53,8 @@ Saturator (Tape/Tube/Clip/Fold), Reverb, Delay (tempo-synced, ping-pong), Limite
 | R | Record (MIDI overdub; arm a mixer track for audio) |
 | F5 / F6 / F7 / F8 / F9 | Playlist / Channel Rack / Piano Roll / Pitch / Mixer |
 | Delete / Backspace | Remove the selected audio clip |
+| Cmd+D (audio clip selected) | Duplicate the clip right after itself |
+| Playlist: Alt+drag a clip | Drag a copy |
 | Piano Roll: click / drag / right-click | Add / move or resize / delete note |
 | Piano Roll: drag on empty grid, Shift+click | Box-select, add to selection |
 | Piano Roll: Cmd+A / C / X / V / D, Delete | Select all / copy / cut / paste / duplicate / delete |

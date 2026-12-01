@@ -29,10 +29,12 @@ pub enum Selection {
 }
 
 /// An action that would throw away unsaved changes: asked about first.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Pending {
     New,
     Open,
+    /// Index into the recent-projects list.
+    Recent(usize),
     Demo,
     Quit,
 }
@@ -124,6 +126,9 @@ impl EmberApp {
             last_autosave: std::time::Instant::now(),
         };
         app.send(Command::SetMode(PlayMode::Song));
+        if let (Some(p), None) = (&app.path, &app.shot) {
+            crate::settings::remember_project(p);
+        }
         if app.shot.is_some() {
             let rows: Vec<usize> = app.project.audio_clips.iter().filter(|c| c.group != 0).map(|c| c.track).collect();
             app.playlist.expanded.extend(rows);
@@ -273,6 +278,11 @@ impl EmberApp {
         match a {
             Pending::New => self.new_project(),
             Pending::Open => self.open(),
+            Pending::Recent(i) => {
+                if let Some(p) = crate::settings::recent_projects().get(i).cloned() {
+                    self.open_path(p);
+                }
+            }
             Pending::Demo => self.replace_project(ember_engine::demo::trap_demo(), None),
             Pending::Quit => {
                 self.allow_close = true;
@@ -365,13 +375,18 @@ impl EmberApp {
 
     fn open(&mut self) {
         if let Some(p) = rfd::FileDialog::new().add_filter("Ember project", &["ember"]).pick_file() {
-            match Project::load(&p) {
-                Ok(proj) => {
-                    self.replace_project(proj, Some(p));
-                    self.status = "Opened".into();
-                }
-                Err(e) => self.status = format!("Open failed: {e}"),
+            self.open_path(p);
+        }
+    }
+
+    fn open_path(&mut self, p: PathBuf) {
+        match Project::load(&p) {
+            Ok(proj) => {
+                crate::settings::remember_project(&p);
+                self.replace_project(proj, Some(p));
+                self.status = "Opened".into();
             }
+            Err(e) => self.status = format!("Open failed: {e}"),
         }
     }
 
@@ -386,6 +401,7 @@ impl EmberApp {
         if let Some(p) = path {
             match self.project.save(&p) {
                 Ok(()) => {
+                    crate::settings::remember_project(&p);
                     self.status = format!("Saved {}", p.display());
                     self.path = Some(p);
                     self.modified = false;
@@ -429,6 +445,19 @@ impl EmberApp {
                 i.consume_shortcut(&KeyboardShortcut::new(cmd, Key::O)),
             )
         });
+        let dup_clip = matches!(self.selection, Selection::Audio(_)) && !typing && ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(cmd, Key::D)));
+        if dup_clip {
+            if let Selection::Audio(id) = self.selection {
+                if let Some(c) = self.project.audio_clips.iter().find(|c| c.id == id) {
+                    let at = c.start + c.len;
+                    self.checkpoint();
+                    if let Some(new) = self.project.duplicate_audio_clip(id, at) {
+                        self.selection = Selection::Audio(new);
+                    }
+                    self.touch();
+                }
+            }
+        }
         let (save_as, new, export, rec, del) = ctx.input_mut(|i| {
             (
                 i.consume_shortcut(&KeyboardShortcut::new(cmd | Modifiers::SHIFT, Key::S)),
@@ -504,6 +533,18 @@ impl EmberApp {
                     self.request(Pending::Open);
                     ui.close();
                 }
+                let recent = crate::settings::recent_projects();
+                ui.add_enabled_ui(!recent.is_empty(), |ui| {
+                    ui.menu_button("Open recent", |ui| {
+                        for (i, p) in recent.iter().enumerate() {
+                            let name = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                            if ui.button(name).on_hover_text(p.display().to_string()).clicked() {
+                                self.request(Pending::Recent(i));
+                                ui.close();
+                            }
+                        }
+                    });
+                });
                 if ui.button("Save  Cmd+S").clicked() {
                     self.save(false);
                     ui.close();

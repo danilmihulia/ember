@@ -1,7 +1,8 @@
 //! Playlist (arrangement): pattern clips and audio clips on rows along a bar timeline.
 //!
-//! Patterns: click empty = place current pattern · drag = move · right edge = resize ·
+//! Patterns: click empty = place current pattern · drag = move (Alt: copy) · right edge = resize ·
 //! right-click = delete · double-click = select its pattern.
+//! Audio clips: Alt+drag = copy · Cmd+D = duplicate after itself.
 //! Audio: drop WAV files (or "+ Audio") · drag = move (snaps to beats, Shift = free) ·
 //! edges = trim · double-click = split there · right-click = delete · click = inspect.
 
@@ -454,16 +455,25 @@ pub fn show(app: &mut EmberApp, ui: &mut egui::Ui) {
                 }
             }
             if let Some(pt) = pointer.filter(|pt| pt.y >= gy && lane_hit.is_none()) {
+                // Alt+drag on a clip's body: drag a copy, leave the original.
+                let alt = ui.input(|i| i.modifiers.alt);
                 match hit(pt) {
                     Some(Hit::Pattern(i, edge)) => {
                         app.checkpoint();
                         let c = clips[i];
+                        let i = if alt && !edge {
+                            app.project.playlist.push(c);
+                            app.project.playlist.len() - 1
+                        } else {
+                            i
+                        };
                         app.playlist.drag = if edge { Drag::Resize { idx: i, orig: c } } else { Drag::Move { idx: i, grab_bars: to_bar(pt.x) - (c.start / BAR_TICKS) as i64 } };
                     }
                     Some(Hit::Audio(id, part)) => {
                         app.checkpoint();
-                        app.selection = Selection::Audio(id);
                         let c = audio.iter().find(|c| c.id == id).unwrap();
+                        let id = if alt && part == Part::Body { app.project.duplicate_audio_clip(id, c.start).unwrap_or(id) } else { id };
+                        app.selection = Selection::Audio(id);
                         app.playlist.drag = match part {
                             Part::Body => Drag::AudioMove { id, grab: x_tick(pt.x) as i64 - c.start as i64 },
                             Part::Left => Drag::AudioTrimL { id, start: c.start, len: c.len, offset: c.offset },

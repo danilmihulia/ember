@@ -693,3 +693,20 @@ fn chop_slices_a_loop_and_the_pattern_replays_it() {
     assert!(missed * 10 <= hits_in.len(), "{missed} of {} hits misplaced", hits_in.len());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn duplicated_audio_clip_plays_the_same_audio_later() {
+    let mut p = dc_clip_project(|c| {
+        c.offset = 0.25;
+        c.len = 96;
+        c.group = 5;
+    });
+    let id = p.audio_clips[0].id;
+    let new = p.duplicate_audio_clip(id, 384 + 192).unwrap();
+    let c = p.audio_clips.iter().find(|c| c.id == new).unwrap();
+    assert_eq!((c.start, c.len, c.offset, c.group), (576, 96, 0.25, 0));
+    assert!(c.data.is_some() && c.source.is_some(), "shares the loaded audio");
+    let r = render(&p, PlayMode::Song, 1, 0.0, 48000);
+    // 120 BPM: tick 576 = 3 s.
+    assert!((r.left[3 * 48000 + 4000] - 0.5).abs() < 1e-3);
+}

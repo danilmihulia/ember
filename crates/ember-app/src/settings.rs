@@ -38,6 +38,29 @@ pub fn save_audio_config(cfg: &AudioConfig) -> Result<(), String> {
     std::fs::write(dir.join("audio.json"), s).map_err(|e| e.to_string())
 }
 
+/// Recently opened / saved projects, newest first (existing files only).
+pub fn recent_projects() -> Vec<PathBuf> {
+    config_dir()
+        .and_then(|d| std::fs::read_to_string(d.join("recent.json")).ok())
+        .and_then(|s| serde_json::from_str::<Vec<PathBuf>>(&s).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|p| p.exists())
+        .collect()
+}
+
+pub fn remember_project(path: &std::path::Path) {
+    let Some(dir) = config_dir() else { return };
+    let mut list = recent_projects();
+    list.retain(|p| p != path);
+    list.insert(0, path.to_path_buf());
+    list.truncate(10);
+    let _ = std::fs::create_dir_all(&dir);
+    if let Ok(s) = serde_json::to_string_pretty(&list) {
+        let _ = std::fs::write(dir.join("recent.json"), s);
+    }
+}
+
 #[derive(Default)]
 pub struct SettingsState {
     pub open: bool,
