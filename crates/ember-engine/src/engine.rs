@@ -6,7 +6,7 @@
 //! edits are allocation-free.
 
 use ember_dsp::effects::{EffectKind, EffectRt, FxContext};
-use ember_dsp::instruments::{bass808::Bass808, drum::Drum, synth::Synth, wave::WaveSynth};
+use ember_dsp::instruments::{bass808::Bass808, chop::Chopper, drum::Drum, synth::Synth, wave::WaveSynth};
 use ember_dsp::util::{db_to_gain, pan_gains};
 
 use crate::project::{Instrument, InstrumentKind, Project, STEP_TICKS};
@@ -28,6 +28,7 @@ enum InstRt {
     Bass(Bass808),
     Drum(Drum),
     Wave(Box<WaveSynth>),
+    Chop(Box<Chopper>),
 }
 
 impl InstRt {
@@ -37,6 +38,7 @@ impl InstRt {
             InstrumentKind::Bass808 => InstRt::Bass(Bass808::new(sr)),
             InstrumentKind::Drum => InstRt::Drum(Drum::new(sr)),
             InstrumentKind::Wave => InstRt::Wave(Box::new(WaveSynth::new(sr))),
+            InstrumentKind::Chop => InstRt::Chop(Box::new(Chopper::new(sr))),
         }
     }
 
@@ -46,6 +48,7 @@ impl InstRt {
             InstRt::Bass(_) => InstrumentKind::Bass808,
             InstRt::Drum(_) => InstrumentKind::Drum,
             InstRt::Wave(_) => InstrumentKind::Wave,
+            InstRt::Chop(_) => InstrumentKind::Chop,
         }
     }
 
@@ -54,6 +57,11 @@ impl InstRt {
             (InstRt::Synth(s), Instrument::Synth(p)) => s.note_on(p, key, vel, slide),
             (InstRt::Bass(b), Instrument::Bass808(p)) => b.note_on(p, key, vel, slide),
             (InstRt::Wave(w), Instrument::Wave(p)) => w.note_on(p, key, vel, slide),
+            (InstRt::Chop(c), Instrument::Chop(ci)) => {
+                if let Some(data) = &ci.data {
+                    c.note_on(&ci.params, data, key, vel)
+                }
+            }
             (InstRt::Drum(d), Instrument::Drum(di)) => {
                 if let Some(data) = &di.data {
                     d.note_on(&di.params, data, key, vel)
@@ -68,6 +76,7 @@ impl InstRt {
             (InstRt::Synth(s), Instrument::Synth(p)) => s.note_off(p, key),
             (InstRt::Bass(b), _) => b.note_off(key),
             (InstRt::Wave(w), Instrument::Wave(p)) => w.note_off(p, key),
+            (InstRt::Chop(c), Instrument::Chop(ci)) => c.note_off(&ci.params, key),
             _ => {} // drums are one-shots
         }
     }
@@ -77,6 +86,7 @@ impl InstRt {
             InstRt::Synth(s) => s.all_off(),
             InstRt::Bass(b) => b.all_off(),
             InstRt::Wave(w) => w.all_off(),
+            InstRt::Chop(c) => c.all_off(),
             InstRt::Drum(_) => {}
         }
     }
@@ -87,6 +97,7 @@ impl InstRt {
             InstRt::Bass(b) => b.panic(),
             InstRt::Drum(d) => d.panic(),
             InstRt::Wave(w) => w.panic(),
+            InstRt::Chop(c) => c.panic(),
         }
     }
 
@@ -96,6 +107,11 @@ impl InstRt {
             (InstRt::Wave(w), Instrument::Wave(p)) => {
                 w.set_tempo(bpm);
                 w.process(p, l, r)
+            }
+            (InstRt::Chop(c), Instrument::Chop(ci)) => {
+                if let Some(data) = &ci.data {
+                    c.process(&ci.params, data, l, r)
+                }
             }
             (InstRt::Bass(b), Instrument::Bass808(p)) => b.process(p, l, r),
             (InstRt::Drum(d), Instrument::Drum(di)) => {

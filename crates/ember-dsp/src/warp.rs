@@ -271,6 +271,14 @@ fn mono(ch: &[Vec<f32>]) -> Vec<f32> {
 
 /// Sample positions where hits start (attack onsets).
 pub fn onsets(x: &[f32], sr: f32) -> Vec<usize> {
+    onsets_with(x, sr, 0.5)
+}
+
+/// Like [`onsets`], with a sensitivity 0..1 (higher finds quieter hits).
+pub fn onsets_with(x: &[f32], sr: f32, sensitivity: f32) -> Vec<usize> {
+    let s = sensitivity.clamp(0.0, 1.0);
+    let rel_k = 2.0 - s;
+    let abs_k = 0.4 * (1.0 - s) * (1.0 - s);
     let hop = 256usize;
     let nov = novelty(x, hop, 1024);
     let min_gap = (0.05 * sr / hop as f32) as usize;
@@ -281,6 +289,8 @@ pub fn onsets(x: &[f32], sr: f32) -> Vec<usize> {
     if max_all <= 0.0 {
         return out;
     }
+    let peak_all = x.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+    let quiet = 0.03 * (1.0 - s) * peak_all;
     for f in 0..nov.len().saturating_sub(1) {
         let lo = f.saturating_sub(w);
         let hi = (f + w + 1).min(nov.len());
@@ -288,12 +298,16 @@ pub fn onsets(x: &[f32], sr: f32) -> Vec<usize> {
         let v = nov[f];
         let before = if f == 0 { 0.0 } else { nov[f - 1] };
         let is_peak = v >= before && v > nov[f + 1] && v == nov[lo..hi].iter().cloned().fold(0.0, f32::max);
-        if is_peak && v > 1.5 * mean && v > 0.1 * max_all && last.is_none_or(|l| f - l >= min_gap) {
+        if is_peak && v > rel_k * mean && v > abs_k * max_all && last.is_none_or(|l| f - l >= min_gap) {
             // The attack is inside [f*hop, f*hop + hop); find where the level jumps.
             let a = (f * hop).saturating_sub(hop);
             let b = ((f + 1) * hop + hop).min(x.len());
             let peak = x[a..b].iter().fold(0.0f32, |m, v| m.max(v.abs()));
             let first = x[a..b].iter().position(|v| v.abs() > 0.2 * peak).unwrap_or(0);
+            // Ignore "hits" that are only noise in a fading tail.
+            if peak < quiet {
+                continue;
+            }
             let back = (0.002 * sr) as usize;
             out.push((a + first).saturating_sub(back));
             last = Some(f);

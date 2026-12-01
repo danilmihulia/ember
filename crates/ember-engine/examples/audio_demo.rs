@@ -124,6 +124,14 @@ fn main() {
         let id = p.alloc_id();
         p.mixer[5].effects.push(ember_engine::project::FxSlot { id, bypass: false, params: ember_dsp::effects::EffectParams::LoFi(l) });
     }
+    // Ember Chop: the melody bounce sliced at its notes.
+    {
+        let mut sl = ember_dsp::instruments::chop::slice_by_transients(&data, 0.5);
+        ember_dsp::instruments::chop::snap_to_zero(&data, &mut sl);
+        let ci = ember_engine::project::ChopInstrument { sample: Some(ember_engine::project::SampleRef::File(dir.join("melody_bounce.wav"))), params: ember_dsp::instruments::chop::ChopParams { slices: sl, ..Default::default() }, data: None };
+        p.add_channel("Melody chop", ember_engine::project::Instrument::Chop(ci), 0);
+        p.resolve_samples();
+    }
     let out = dir.join("audio_demo.ember");
     p.save(&out).unwrap();
     let check = render(&p, PlayMode::Song, 1, 0.0, 48000);

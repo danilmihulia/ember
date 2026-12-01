@@ -42,7 +42,7 @@ fn is_black(key: u8) -> bool {
     matches!(key % 12, 1 | 3 | 6 | 8 | 10)
 }
 
-fn key_name(key: u8) -> String {
+pub fn key_name(key: u8) -> String {
     const N: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
     format!("{}{}", N[(key % 12) as usize], key as i32 / 12 - 1)
 }

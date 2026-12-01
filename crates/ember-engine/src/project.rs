@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use ember_dsp::effects::{EffectKind, EffectParams};
-use ember_dsp::instruments::{bass808::Bass808Params, drum::DrumParams, synth::SynthParams, wave::WaveParams};
+use ember_dsp::instruments::{bass808::Bass808Params, chop::ChopParams, drum::DrumParams, synth::SynthParams, wave::WaveParams};
 use ember_dsp::sample::SampleData;
 use serde::{Deserialize, Serialize};
 
@@ -41,6 +41,16 @@ pub struct DrumInstrument {
     pub data: Option<Arc<SampleData>>,
 }
 
+/// Ember Chop: a sample cut into slices, one key per slice.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ChopInstrument {
+    /// None until a sample is loaded.
+    pub sample: Option<SampleRef>,
+    pub params: ChopParams,
+    #[serde(skip)]
+    pub data: Option<Arc<SampleData>>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Instrument {
     Synth(SynthParams),
@@ -48,6 +58,7 @@ pub enum Instrument {
     Drum(DrumInstrument),
     /// Ember Wave wavetable synth.
     Wave(Box<WaveParams>),
+    Chop(ChopInstrument),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,6 +67,7 @@ pub enum InstrumentKind {
     Bass808,
     Drum,
     Wave,
+    Chop,
 }
 
 impl Instrument {
@@ -65,6 +77,7 @@ impl Instrument {
             Instrument::Bass808(_) => InstrumentKind::Bass808,
             Instrument::Drum(_) => InstrumentKind::Drum,
             Instrument::Wave(_) => InstrumentKind::Wave,
+            Instrument::Chop(_) => InstrumentKind::Chop,
         }
     }
 
@@ -512,8 +525,9 @@ impl Project {
 
     pub fn add_channel(&mut self, name: &str, instrument: Instrument, mixer_track: usize) -> u32 {
         let id = self.alloc_id();
-        let step_key = match instrument {
+        let step_key = match &instrument {
             Instrument::Bass808(_) => 36,
+            Instrument::Chop(c) => c.params.base_key,
             _ => 60,
         };
         self.channels.push(Channel {
@@ -582,6 +596,14 @@ impl Project {
                     Err(e) => errors.push(format!("{}: {e}", ch.name)),
                 }
             }
+            if let Instrument::Chop(c) = &mut ch.instrument {
+                if let (None, Some(r)) = (&c.data, &c.sample) {
+                    match load_sample(r) {
+                        Ok(s) => c.data = Some(Arc::new(s)),
+                        Err(e) => errors.push(format!("{}: {e}", ch.name)),
+                    }
+                }
+            }
         }
         // Audio clips: each file is loaded once, even if cut into many clips.
         let mut cache: Vec<(PathBuf, Arc<SampleData>)> = self.audio_clips.iter().filter_map(|c| c.source.clone().map(|d| (c.file.clone(), d))).collect();
@@ -602,6 +624,35 @@ impl Project {
             }
         }
         errors
+    }
+
+    /// Ember Chop: write one note per slice into `pattern`, at the slice's
+    /// place in the original sample, so the pattern replays the sample as it
+    /// was (ready to rearrange). Returns how many notes were added.
+    pub fn chop_to_pattern(&mut self, channel: u32, pattern: u32) -> usize {
+        let tps = self.ticks_per_second();
+        let Some(ch) = self.channels.iter().find(|c| c.id == channel) else { return 0 };
+        let Instrument::Chop(c) = &ch.instrument else { return 0 };
+        let Some(data) = &c.data else { return 0 };
+        let sr = data.sample_rate as f64;
+        let frames = data.frames();
+        let speed = 2f64.powf(c.params.pitch as f64 / 12.0);
+        let mut notes = vec![];
+        for i in 0..c.params.slices.len() {
+            let Some((a, b)) = c.params.range(i, frames) else { continue };
+            let start = (a as f64 / sr / speed * tps).round() as u32;
+            let len = (((b - a) as f64 / sr / speed * tps).round() as u32).max(1);
+            notes.push(Note { start, len, key: c.params.base_key.saturating_add(i as u8), vel: 0.9, slide: false });
+        }
+        let end = notes.iter().map(|n| n.start + n.len).max().unwrap_or(0);
+        let Some(pat) = self.pattern_mut(pattern) else { return 0 };
+        let list = pat.notes.entry(channel).or_default();
+        list.clear();
+        list.extend(notes.iter().copied());
+        // Make the pattern long enough (whole steps).
+        let steps = end.div_ceil(STEP_TICKS).max(pat.steps);
+        pat.steps = steps.min(256);
+        notes.len()
     }
 
     /// Change a clip's warp. The clip keeps covering the same part of the

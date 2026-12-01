@@ -26,6 +26,9 @@ pub fn add_channel_menu(app: &mut EmberApp, ui: &mut egui::Ui) {
         if ui.button("Synth").clicked() {
             add = Some(("Synth".into(), Instrument::Synth(SynthParams::default())));
         }
+        if ui.button("Ember Chop (sample chopper)").clicked() {
+            add = Some(("Chop".into(), Instrument::Chop(ember_engine::project::ChopInstrument { sample: None, params: Default::default(), data: None })));
+        }
         if ui.button("Ember Wave (wavetable)").clicked() {
             add = Some(("Wave".into(), Instrument::Wave(Default::default())));
         }

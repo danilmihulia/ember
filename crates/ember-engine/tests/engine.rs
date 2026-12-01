@@ -657,3 +657,39 @@ fn glitch_follows_the_song_grid_and_loops() {
         assert!(muted < open * 0.01, "lap {lap}: steps 5-8 muted ({muted} vs {open})");
     }
 }
+
+#[test]
+fn chop_slices_a_loop_and_the_pattern_replays_it() {
+    use ember_dsp::instruments::chop::{slice_by_transients, ChopParams};
+    use ember_dsp::warp::onsets;
+    use ember_engine::project::{ChopInstrument, SampleRef};
+    let (lp, bpm0) = demo_loop();
+    let dir = std::env::temp_dir().join(format!("ember_chop_test_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let wav = dir.join("loop.wav");
+    let (l, r): (Vec<f32>, Vec<f32>) = lp.data.chunks(2).map(|f| (f[0], f[1])).unzip();
+    ember_engine::wav::write_wav(&wav, &l, &r, 48000).unwrap();
+    let mut p = Project::empty();
+    p.bpm = bpm0;
+    let slices = slice_by_transients(&lp, 0.5);
+    assert!(slices.len() >= 12, "{} slices", slices.len());
+    let ch = p.add_channel("Chop", Instrument::Chop(ChopInstrument { sample: Some(SampleRef::File(wav.clone())), params: ChopParams { slices, ..Default::default() }, data: None }), 0);
+    assert!(p.resolve_samples().is_empty());
+    let pid = p.patterns[0].id;
+    let n = p.chop_to_pattern(ch, pid);
+    assert!(n >= 12);
+    // Saved and loaded with its slices and file.
+    let mut q = Project::from_json(&p.to_json()).unwrap();
+    assert!(q.resolve_samples().is_empty());
+    let r = render(&q, PlayMode::Pattern(pid), 1, 0.0, 48000);
+    let hits_in = onsets(&l, 48000.0);
+    let hits_out = onsets(&r.left, 48000.0);
+    let mut missed = 0;
+    for h in &hits_in {
+        if !hits_out.iter().any(|o| (*o as i64 - *h as i64).abs() < 48 * 4) {
+            missed += 1;
+        }
+    }
+    assert!(missed * 10 <= hits_in.len(), "{missed} of {} hits misplaced", hits_in.len());
+    let _ = std::fs::remove_dir_all(&dir);
+}

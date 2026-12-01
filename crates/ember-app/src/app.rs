@@ -517,7 +517,7 @@ fn name_is_settings(idx: usize, views: &[(View, &str)]) -> bool {
 impl EmberApp {
     fn screenshot_tick(&mut self, ctx: &egui::Context) {
         let Some((dir, idx, frames)) = self.shot.clone() else { return };
-        let views = [(View::Rack, "rack"), (View::Piano, "piano"), (View::Playlist, "playlist"), (View::Mixer, "mixer"), (View::Mixer, "master"), (View::Pitch, "pitch"), (View::Rack, "wave"), (View::Mixer, "glitch"), (View::Mixer, "lofi"), (View::Rack, "settings")];
+        let views = [(View::Rack, "rack"), (View::Piano, "piano"), (View::Playlist, "playlist"), (View::Mixer, "mixer"), (View::Mixer, "master"), (View::Pitch, "pitch"), (View::Rack, "wave"), (View::Rack, "chop"), (View::Mixer, "glitch"), (View::Mixer, "lofi"), (View::Rack, "settings")];
         if name_is_settings(idx, &views) && frames == 0 {
             self.open_settings();
         }
@@ -530,6 +530,11 @@ impl EmberApp {
         }
         let (view, name) = views[idx];
         self.view = view;
+        if name == "chop" {
+            if let Some(c) = self.project.channels.iter().find(|c| matches!(c.instrument, ember_engine::project::Instrument::Chop(_))) {
+                self.selection = Selection::Channel(c.id);
+            }
+        }
         if name == "wave" {
             if let Some(c) = self.project.channels.iter().find(|c| matches!(c.instrument, ember_engine::project::Instrument::Wave(_))) {
                 self.selection = Selection::Channel(c.id);

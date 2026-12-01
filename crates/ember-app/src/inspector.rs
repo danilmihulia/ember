@@ -256,7 +256,13 @@ fn channel(app: &mut EmberApp, ui: &mut egui::Ui, id: u32) {
     let mut changed = format!("{:?}", (&ch.name, &ch.step_key, &ch.pan)) != before;
 
     let mut load_file = false;
+    let mut chop_act = crate::chop_editor::Action::None;
     match &mut ch.instrument {
+        Instrument::Chop(ci) => {
+            let (c, a) = crate::chop_editor::show(ui, ci);
+            changed |= c;
+            chop_act = a;
+        }
         Instrument::Synth(p) => changed |= synth_ui(ui, p),
         Instrument::Bass808(p) => changed |= bass_ui(ui, p),
         Instrument::Wave(p) => changed |= crate::wave_editor::show(ui, p, adsr_ui),
@@ -282,6 +288,35 @@ fn channel(app: &mut EmberApp, ui: &mut egui::Ui, id: u32) {
                 }
             });
             changed |= drum_ui(ui, &mut d.params);
+        }
+    }
+    match chop_act {
+        crate::chop_editor::Action::None => {}
+        crate::chop_editor::Action::Audition(key) => app.preview(id, key, true),
+        crate::chop_editor::Action::ToPattern => {
+            app.checkpoint();
+            let pat = app.current_pattern;
+            let n = app.project.chop_to_pattern(id, pat);
+            app.touch();
+            app.status = format!("{n} slices written to the pattern — open the Piano Roll to rearrange");
+        }
+        crate::chop_editor::Action::Load => {
+            if let Some(path) = rfd::FileDialog::new().add_filter("Audio", &["wav", "wave"]).pick_file() {
+                match ember_engine::wav::read_wav(&path) {
+                    Ok(data) => {
+                        if let Instrument::Chop(ci) = &mut ch.instrument {
+                            ci.params.slices = ember_dsp::instruments::chop::slice_by_transients(&data, 0.5);
+                            ember_dsp::instruments::chop::snap_to_zero(&data, &mut ci.params.slices);
+                            ci.sample = Some(SampleRef::File(path.clone()));
+                            ci.data = Some(std::sync::Arc::new(data));
+                        }
+                        ch.name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                        changed = true;
+                        app.status = format!("Loaded and sliced {}", path.display());
+                    }
+                    Err(e) => app.status = format!("Could not load sample: {e}"),
+                }
+            }
         }
     }
     if load_file {
