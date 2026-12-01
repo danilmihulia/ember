@@ -271,6 +271,9 @@ pub struct Engine {
     tracks_spare: Vec<TrackRt>,
     /// Insert-track processing order (from the last update).
     order: Vec<usize>,
+    /// Stem export: only this track reaches the master (0 = sources routed
+    /// straight to the master). Other tracks still run and feed their sends.
+    stem: Option<usize>,
     /// Runtime objects that had to be allocated on the engine thread
     /// (should stay 0 when updates come through `Update::new`).
     rt_allocs: u64,
@@ -324,6 +327,7 @@ impl Engine {
             tracks: Vec::with_capacity(MAX_TRACKS),
             tracks_spare: Vec::with_capacity(MAX_TRACKS),
             order: Vec::new(),
+            stem: None,
             rt_allocs: 0,
             playing: false,
             mode,
@@ -484,6 +488,11 @@ impl Engine {
         self.loud.reset(); // in place, no allocation
         self.loud_steps = 0;
         self.loud_integrated = f64::NEG_INFINITY;
+    }
+
+    /// Offline stem export: let only track `stem` reach the master.
+    pub fn set_stem(&mut self, stem: Option<usize>) {
+        self.stem = stem;
     }
 
     /// Start after `bars` bars of metronome clicks (count-in).
@@ -931,6 +940,12 @@ impl Engine {
 
         // 4. Insert tracks (1..): effects, fader, sum to master input.
         let bpm = self.project.bpm;
+        if self.stem.is_some_and(|s| s != 0) {
+            // Stem of an insert track: drop what went straight to the master.
+            self.tracks[0].in_l[..n].fill(0.0);
+            self.tracks[0].in_r[..n].fill(0.0);
+        }
+        let stem = self.stem;
         let any_track_solo = self.project.mixer.iter().skip(1).any(|t| t.solo);
         for oi in 0..self.order.len() {
             let ti = self.order[oi];
@@ -972,9 +987,11 @@ impl Engine {
             apply_ramp(&mut t.out_l[..n], start_gain.0, target.0);
             apply_ramp(&mut t.out_r[..n], start_gain.1, target.1);
             t.gain = target;
-            for i in 0..n {
-                master.in_l[i] += t.out_l[i];
-                master.in_r[i] += t.out_r[i];
+            if stem.is_none_or(|s| s == ti) {
+                for i in 0..n {
+                    master.in_l[i] += t.out_l[i];
+                    master.in_r[i] += t.out_r[i];
+                }
             }
             let gr = t.fx.iter().map(|f| f.fx.gain_reduction_db()).fold(0.0, f32::max);
             self.meters[ti] = TrackMeter { peak_l: peak(&t.out_l[..n]), peak_r: peak(&t.out_r[..n]), gain_reduction_db: gr };

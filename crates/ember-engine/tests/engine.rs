@@ -769,3 +769,31 @@ fn removing_a_mixer_track_reroutes_everything() {
     assert_eq!(p.mixer[3].sends[0].to, bus - 1, "send to the bus follows it");
     assert_eq!(p.mixer_order(), (1..bus).collect::<Vec<_>>());
 }
+
+#[test]
+fn stems_add_up_to_the_mix_before_the_master() {
+    let mut p = trap_demo();
+    let bus = p.add_reverb_bus(Some(2));
+    assert!(bus > 2);
+    // Reference: the full mix without the master chain.
+    let mut dry = p.clone();
+    dry.mixer[0].effects.clear();
+    dry.mixer[0].volume_db = 0.0;
+    let mix = render(&dry, PlayMode::Song, 1, 1.0, 48000);
+    let mut calls = 0;
+    let stems = ember_engine::render::render_stems(&p, PlayMode::Song, 1, 1.0, 48000, |_, _| calls += 1);
+    assert_eq!(calls, p.mixer.len());
+    assert!(stems.len() >= 3, "{} stems", stems.len());
+    assert!(stems.iter().any(|s| s.track == bus), "the reverb bus is its own stem");
+    let mut sum = vec![0f32; mix.left.len()];
+    for s in &stems {
+        assert_eq!(s.audio.left.len(), mix.left.len());
+        for (a, b) in sum.iter_mut().zip(&s.audio.left) {
+            *a += b;
+        }
+    }
+    let err = sum.iter().zip(&mix.left).fold(0f32, |m, (a, b)| m.max((a - b).abs()));
+    let peak = mix.left.iter().fold(0f32, |m, x| m.max(x.abs()));
+    assert!(err < peak * 1e-3, "stems sum differs from the mix by {err} (peak {peak})");
+    assert!(ember_engine::render::stem_file_name(&stems[0]).ends_with(".wav"));
+}

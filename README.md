@@ -49,7 +49,7 @@ Saturator (Tape/Tube/Clip/Fold), Reverb, Delay (tempo-synced, ping-pong), Limite
 | Space | Play / Stop |
 | Cmd+Z / Cmd+Shift+Z | Undo / Redo |
 | Cmd+S / Cmd+Shift+S / Cmd+O / Cmd+N | Save / Save as / Open / New |
-| Cmd+E | Export WAV |
+| Cmd+E | Export WAV (File > Export stems… writes one WAV per mixer track) |
 | R | Record (MIDI overdub; arm a mixer track for audio) |
 | F5 / F6 / F7 / F8 / F9 | Playlist / Channel Rack / Piano Roll / Pitch / Mixer |
 | Delete / Backspace | Remove the selected audio clip |

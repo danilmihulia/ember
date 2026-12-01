@@ -39,6 +39,11 @@ pub enum Pending {
     Quit,
 }
 
+enum StemMsg {
+    Progress(usize, usize),
+    Done(String),
+}
+
 pub struct EmberApp {
     pub project: Project,
     pub audio: Option<AudioHandle>,
@@ -67,6 +72,8 @@ pub struct EmberApp {
     /// Mastering assistant running in the background, and its last report.
     pub master_job: Option<std::sync::mpsc::Receiver<(Vec<ember_dsp::effects::EffectParams>, ember_engine::mastering::Report, ember_engine::mastering::Target)>>,
     pub master_report: Option<(ember_engine::mastering::Report, ember_engine::mastering::Target)>,
+    /// Stem export running in the background: progress / final message.
+    stems_job: Option<std::sync::mpsc::Receiver<StemMsg>>,
     last_edit: (u64, std::time::Instant),
     preview_offs: Vec<(std::time::Instant, u32, u8)>,
     /// Dev tool: EMBER_SCREENSHOT=<dir> captures every view to PPM and quits.
@@ -118,6 +125,7 @@ impl EmberApp {
             pitch: Default::default(),
             master_job: None,
             master_report: None,
+            stems_job: None,
             last_edit: (0, std::time::Instant::now()),
             preview_offs: vec![],
             shot: std::env::var_os("EMBER_SCREENSHOT").map(|d| (std::path::PathBuf::from(d), 0, 0)),
@@ -424,6 +432,48 @@ impl EmberApp {
         }
     }
 
+    /// Every mixer track to its own WAV in a chosen folder (in the background).
+    fn export_stems(&mut self) {
+        if self.stems_job.is_some() {
+            return;
+        }
+        let Some(dir) = rfd::FileDialog::new().set_title("Folder for the stems").pick_folder() else { return };
+        let dir = dir.join(format!("{} stems", self.project.name));
+        let project = self.project.clone();
+        let mode = if self.song_mode { PlayMode::Song } else { PlayMode::Pattern(self.current_pattern) };
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let msg = (|| -> Result<String, String> {
+                std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+                let stems = ember_engine::render::render_stems(&project, mode, 4, 2.0, 48000, |d, t| {
+                    let _ = tx.send(StemMsg::Progress(d, t));
+                });
+                for st in &stems {
+                    let path = dir.join(ember_engine::render::stem_file_name(st));
+                    ember_engine::wav::write_wav(&path, &st.audio.left, &st.audio.right, st.audio.sample_rate)?;
+                }
+                Ok(format!("Exported {} stems to {} (no master effects; together they make the mix)", stems.len(), dir.display()))
+            })();
+            let _ = tx.send(StemMsg::Done(msg.unwrap_or_else(|e| format!("Stem export failed: {e}"))));
+        });
+        self.stems_job = Some(rx);
+        self.status = "Exporting stems...".into();
+    }
+
+    fn stems_tick(&mut self) {
+        let Some(rx) = &self.stems_job else { return };
+        while let Ok(m) = rx.try_recv() {
+            match m {
+                StemMsg::Progress(d, t) => self.status = format!("Exporting stems... track {d} of {t}"),
+                StemMsg::Done(msg) => {
+                    self.status = msg;
+                    self.stems_job = None;
+                    return;
+                }
+            }
+        }
+    }
+
     pub fn open_settings(&mut self) {
         self.settings.draft = self.audio_config.clone();
         self.settings.refresh();
@@ -556,6 +606,11 @@ impl EmberApp {
                 ui.separator();
                 if ui.button("Export WAV…  Cmd+E").clicked() {
                     self.export();
+                    ui.close();
+                }
+                let busy = self.stems_job.is_some();
+                if ui.add_enabled(!busy, egui::Button::new("Export stems…")).on_hover_text("Each mixer track as its own WAV (24-bit, 48 kHz), without the master effects. For a mix engineer or a remix.").clicked() {
+                    self.export_stems();
                     ui.close();
                 }
                 if ui.button("Audio & MIDI settings…").clicked() {
@@ -834,6 +889,7 @@ impl eframe::App for EmberApp {
         crate::record::audio_tick(self);
         crate::playlist::handle_drops(self, &ctx);
         crate::pitch::tick(self);
+        self.stems_tick();
         crate::settings::window(self, &ctx);
         self.save_changes_dialog(&ctx);
         self.autosave();
