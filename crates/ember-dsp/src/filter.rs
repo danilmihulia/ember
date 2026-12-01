@@ -15,6 +15,9 @@ pub enum BiquadKind {
     Peak,
     LowShelf,
     HighShelf,
+    Notch,
+    /// Constant 0 dB peak gain band-pass.
+    BandPass,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -80,6 +83,8 @@ impl Biquad {
                     (a + 1.0) - (a - 1.0) * cos - sq,
                 )
             }
+            BiquadKind::Notch => (1.0, -2.0 * cos, 1.0, 1.0 + alpha, -2.0 * cos, 1.0 - alpha),
+            BiquadKind::BandPass => (alpha, 0.0, -alpha, 1.0 + alpha, -2.0 * cos, 1.0 - alpha),
         };
         let inv = 1.0 / a0;
         self.b0 = b0 * inv;
@@ -95,6 +100,19 @@ impl Biquad {
         self.z1 = self.b1 * x - self.a1 * y + self.z2;
         self.z2 = self.b2 * x - self.a2 * y;
         y
+    }
+
+    /// Magnitude response at `freq` (linear).
+    pub fn magnitude(&self, freq: f32, sr: f32) -> f32 {
+        let w = TAU as f64 * freq as f64 / sr as f64;
+        let (c1, s1) = (w.cos(), -w.sin());
+        let (c2, s2) = ((2.0 * w).cos(), -(2.0 * w).sin());
+        let (b0, b1, b2, a1, a2) = (self.b0 as f64, self.b1 as f64, self.b2 as f64, self.a1 as f64, self.a2 as f64);
+        let nr = b0 + b1 * c1 + b2 * c2;
+        let ni = b1 * s1 + b2 * s2;
+        let dr = 1.0 + a1 * c1 + a2 * c2;
+        let di = a1 * s1 + a2 * s2;
+        (((nr * nr + ni * ni) / (dr * dr + di * di)).sqrt()) as f32
     }
 
     pub fn reset(&mut self) {

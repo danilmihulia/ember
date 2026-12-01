@@ -7,6 +7,7 @@
 //!   ember --render <in.ember> <out.wav>  render a project's song to WAV
 
 mod app;
+mod eq_editor;
 mod inspector;
 mod mixer;
 mod piano;

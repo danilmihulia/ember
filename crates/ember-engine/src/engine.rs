@@ -192,6 +192,11 @@ impl Update {
         })
     }
 
+    /// Analyzers of the effects created by this update: (effect id, tap).
+    pub fn spectrum_taps(&self) -> Vec<(u32, std::sync::Arc<ember_dsp::effects::SpectrumTap>)> {
+        self.fx.iter().filter_map(|f| f.fx.spectrum().map(|t| (f.id, t))).collect()
+    }
+
     /// After the engine applied it: the project that was replaced.
     pub fn old_project(&self) -> &Project {
         &self.project
@@ -326,6 +331,11 @@ impl Engine {
         let upd = Update::new(*project, Some(&prev), self.sr);
         let done = self.apply(upd);
         done.project
+    }
+
+    /// Analyzers of all running effects: (effect id, tap).
+    pub fn spectrum_taps(&self) -> Vec<(u32, std::sync::Arc<ember_dsp::effects::SpectrumTap>)> {
+        self.tracks.iter().flat_map(|t| t.fx.iter()).filter_map(|f| f.fx.spectrum().map(|t| (f.id, t))).collect()
     }
 
     /// Number of runtime objects the engine had to allocate itself.

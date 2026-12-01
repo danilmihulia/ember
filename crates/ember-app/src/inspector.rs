@@ -319,6 +319,9 @@ fn track(app: &mut EmberApp, ui: &mut egui::Ui, ti: usize) {
     let mut structural: Option<Box<dyn FnOnce(&mut ember_engine::project::MixerTrack)>> = None;
     let n = t2.effects.len();
     let track_names: Vec<String> = app.project.mixer.iter().enumerate().map(|(i, m)| format!("{i}: {}", m.name)).collect();
+    let sr = app.audio.as_ref().map(|a| a.sample_rate as f32).unwrap_or(48000.0);
+    let spectra: Vec<Option<[f32; ember_dsp::effects::ember_eq::SPECTRUM_BINS]>> =
+        t2.effects.iter().map(|s| app.audio.as_ref().and_then(|a| a.spectrum(s.id)).map(|t| t.read())).collect();
     for i in 0..n {
         let slot = &mut t2.effects[i];
         ui.add_space(6.0);
@@ -342,7 +345,7 @@ fn track(app: &mut EmberApp, ui: &mut egui::Ui, ti: usize) {
                     }));
                 }
             });
-            changed |= effect_ui(ui, i, &mut slot.params, &track_names, ti);
+            changed |= effect_ui(ui, i, &mut slot.params, &track_names, ti, spectra[i], sr);
         });
     }
     ui.add_space(8.0);
@@ -373,9 +376,10 @@ fn track(app: &mut EmberApp, ui: &mut egui::Ui, ti: usize) {
     }
 }
 
-fn effect_ui(ui: &mut egui::Ui, idx: usize, p: &mut EffectParams, tracks: &[String], this_track: usize) -> bool {
+fn effect_ui(ui: &mut egui::Ui, idx: usize, p: &mut EffectParams, tracks: &[String], this_track: usize, spectrum: Option<[f32; ember_dsp::effects::ember_eq::SPECTRUM_BINS]>, sr: f32) -> bool {
     let mut c = false;
     ui.push_id(idx, |ui| match p {
+        EffectParams::EmberEq(e) => c = crate::eq_editor::show(ui, e, spectrum, sr),
         EffectParams::Eq(e) => c = eq_ui(ui, e),
         EffectParams::Comp(e) => c = comp_ui(ui, e, tracks, this_track),
         EffectParams::Sat(e) => c = sat_ui(ui, e),

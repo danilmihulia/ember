@@ -200,6 +200,7 @@ pub struct AudioHandle {
     _input: Option<cpal::Stream>,
     rec_frames: rtrb::Consumer<f32>,
     rec_chunks: rtrb::Consumer<RecChunk>,
+    taps: std::collections::HashMap<u32, Arc<ember_dsp::effects::SpectrumTap>>,
     /// Input device in use, or why there is none.
     pub input_name: Option<String>,
     pub input_error: Option<String>,
@@ -261,6 +262,7 @@ impl AudioHandle {
             let offset = (cfg.rec_offset_ms.max(-500.0) * 1000.0) as i64;
             shared.rec_offset_us.store(offset as u64, Ordering::Relaxed);
             let engine = Engine::new(project.clone(), sample_rate as f32);
+            let taps = engine.spectrum_taps().into_iter().collect();
             let ring = (sample_rate as usize).max(8192); // 0.5 s stereo
             let (in_tx, in_rx) = rtrb::RingBuffer::<f32>::new(ring);
             let (rf_tx, rf_rx) = rtrb::RingBuffer::<f32>::new(sample_rate as usize * 2 * 4); // 4 s
@@ -290,7 +292,7 @@ impl AudioHandle {
                         BufferSize::Fixed(n) => Some(n),
                         BufferSize::Default => None,
                     };
-                    return Ok(Self { _stream: stream, _input: input, rec_frames: rf_rx, rec_chunks: rc_rx, input_name, input_error, tx, garbage: grx, shared, midi_tx: Some(mtx), played: prx, sent: project, sample_rate, buffer_size, device_name, fell_back });
+                    return Ok(Self { taps, _stream: stream, _input: input, rec_frames: rf_rx, rec_chunks: rc_rx, input_name, input_error, tx, garbage: grx, shared, midi_tx: Some(mtx), played: prx, sent: project, sample_rate, buffer_size, device_name, fell_back });
                 }
                 Err(e) => last_err = e,
             }
@@ -307,6 +309,9 @@ impl AudioHandle {
     /// allocated here (UI thread), never on the audio thread.
     pub fn send_project(&mut self, project: Project) -> bool {
         let upd = Update::new(project.clone(), Some(&self.sent), self.sample_rate as f32);
+        for (id, tap) in upd.spectrum_taps() {
+            self.taps.insert(id, tap);
+        }
         if self.tx.push(Command::SetProject(upd)).is_ok() {
             self.sent = project;
             true
@@ -352,6 +357,11 @@ impl AudioHandle {
         while let Ok(p) = self.played.pop() {
             out.push(p);
         }
+    }
+
+    /// Live spectrum of an effect (by effect slot id), when it has an analyzer.
+    pub fn spectrum(&self, fx_id: u32) -> Option<&Arc<ember_dsp::effects::SpectrumTap>> {
+        self.taps.get(&fx_id)
     }
 
     /// True when the audio input stream is open.

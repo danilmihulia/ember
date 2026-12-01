@@ -527,9 +527,23 @@ impl EmberApp {
                 }
             }
             View::Mixer => {
-                    let tuned = self.project.mixer.iter().position(|t| t.effects.iter().any(|f| f.params.kind() == ember_dsp::effects::EffectKind::Tune));
-                    self.selection = Selection::Track(tuned.unwrap_or(4));
+                use ember_dsp::effects::EffectKind;
+                let first_eq = self.project.mixer.iter().position(|t| t.effects.first().is_some_and(|f| f.params.kind() == EffectKind::EmberEq));
+                let tuned = self.project.mixer.iter().position(|t| t.effects.iter().any(|f| f.params.kind() == EffectKind::Tune));
+                self.selection = Selection::Track(first_eq.or(tuned).unwrap_or(4));
+                if first_eq.is_some() && frames == 0 {
+                    // Feed the analyzer without making a sound: master muted, play.
+                    self.project.mixer[0].mute = true;
+                    // Send the muted project BEFORE play, so not a single block is heard.
+                    if let Some(a) = &mut self.audio {
+                        a.send_project(self.project.clone());
+                    }
+                    self.song_mode = false;
+                    self.current_pattern = self.project.patterns.iter().find(|p| p.name == "808").map(|p| p.id).unwrap_or(self.current_pattern);
+                    self.sync_mode();
+                    self.send(Command::Play);
                 }
+            }
             _ => {}
         }
         // The pitch editor analyses in the background: give it time.

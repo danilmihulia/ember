@@ -42,6 +42,7 @@ were used.
 | `effects/ott.rs` Ember OTT | 3-band upward/downward compressor on Linkwitz–Riley 4th-order crossovers with low-band all-pass compensation | S. Linkwitz (1976) crossover; textbook multiband dynamics. Thresholds/times are our own tuning |
 | `presets.rs` | Vocal chains made only of Ember effects | Our own settings |
 | `pitch_edit.rs` Ember Pitch | Offline pitch curve (YIN + median filter), note segmentation, time-preserving PSOLA driven by the curve with window-sum normalisation; per-note shift and flatten | Published YIN and PSOLA methods (above); segmentation rules, flatten and the editor UI are our own |
+| `effects/ember_eq.rs` Ember EQ | RBJ biquads (incl. notch/band-pass), Butterworth cascades for 24/48 dB/oct, dynamic bands (band-pass detector drives band gain), FFT log-band analyzer published via atomics | Audio EQ Cookbook; Butterworth pole Qs (textbook); dynamic-EQ concept is generic; our own implementation |
 | `midi.rs` | MIDI 1.0 message parsing, sustain-pedal note holding | MIDI 1.0 specification (public) |
 | `take.rs`, comping | Latency-compensated take placement, split-and-mute comping with short boundary fades | Standard recording practice; our own implementation |
 

@@ -7,6 +7,7 @@ pub mod clean;
 pub mod comp;
 pub mod deess;
 pub mod delay;
+pub mod ember_eq;
 pub mod eq;
 pub mod gate;
 pub mod limiter;
@@ -26,6 +27,7 @@ pub use clean::{Clean, CleanParams};
 pub use deess::{DeEss, DeEssParams};
 pub use gate::{Gate, GateParams};
 pub use ott::{Ott, OttParams};
+pub use ember_eq::{BandKind, EmberEq, EmberEqParams, EqBand, SpectrumTap};
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum EffectParams {
@@ -40,6 +42,7 @@ pub enum EffectParams {
     Gate(GateParams),
     Clean(CleanParams),
     Ott(OttParams),
+    EmberEq(EmberEqParams),
 }
 
 /// Stable discriminant, used to check whether runtime state can be reused.
@@ -56,14 +59,16 @@ pub enum EffectKind {
     Gate,
     Clean,
     Ott,
+    EmberEq,
 }
 
 impl EffectKind {
-    pub const ALL: [EffectKind; 11] = [
+    pub const ALL: [EffectKind; 12] = [
         EffectKind::Tune,
         EffectKind::Clean,
         EffectKind::Gate,
         EffectKind::DeEss,
+        EffectKind::EmberEq,
         EffectKind::Eq,
         EffectKind::Comp,
         EffectKind::Ott,
@@ -86,6 +91,7 @@ impl EffectKind {
             EffectKind::Gate => "Gate",
             EffectKind::Clean => "Ember Clean",
             EffectKind::Ott => "Ember OTT",
+            EffectKind::EmberEq => "Ember EQ",
         }
     }
 
@@ -102,6 +108,7 @@ impl EffectKind {
             EffectKind::Gate => EffectParams::Gate(Default::default()),
             EffectKind::Clean => EffectParams::Clean(Default::default()),
             EffectKind::Ott => EffectParams::Ott(Default::default()),
+            EffectKind::EmberEq => EffectParams::EmberEq(Default::default()),
         }
     }
 }
@@ -120,6 +127,7 @@ impl EffectParams {
             EffectParams::Gate(_) => EffectKind::Gate,
             EffectParams::Clean(_) => EffectKind::Clean,
             EffectParams::Ott(_) => EffectKind::Ott,
+            EffectParams::EmberEq(_) => EffectKind::EmberEq,
         }
     }
 
@@ -150,6 +158,7 @@ pub enum EffectRt {
     Gate(Gate),
     Clean(Box<Clean>),
     Ott(Ott),
+    EmberEq(Box<EmberEq>),
 }
 
 impl EffectRt {
@@ -167,6 +176,7 @@ impl EffectRt {
             EffectKind::Gate => EffectRt::Gate(Gate::new(sr)),
             EffectKind::Clean => EffectRt::Clean(Box::new(Clean::new(sr))),
             EffectKind::Ott => EffectRt::Ott(Ott::new(sr)),
+            EffectKind::EmberEq => EffectRt::EmberEq(Box::new(EmberEq::new(sr))),
         }
     }
 
@@ -183,6 +193,15 @@ impl EffectRt {
             EffectRt::Gate(_) => EffectKind::Gate,
             EffectRt::Clean(_) => EffectKind::Clean,
             EffectRt::Ott(_) => EffectKind::Ott,
+            EffectRt::EmberEq(_) => EffectKind::EmberEq,
+        }
+    }
+
+    /// Live spectrum published by this effect, if it has an analyzer.
+    pub fn spectrum(&self) -> Option<std::sync::Arc<SpectrumTap>> {
+        match self {
+            EffectRt::EmberEq(e) => Some(e.tap()),
+            _ => None,
         }
     }
 
@@ -203,6 +222,7 @@ impl EffectRt {
             EffectRt::DeEss(d) => d.gain_reduction_db(),
             EffectRt::Gate(g) => g.gain_reduction_db().min(24.0),
             EffectRt::Ott(o) => o.gain_reduction_db(),
+            EffectRt::EmberEq(e) => e.gain_reduction_db(),
             _ => 0.0,
         }
     }
@@ -220,6 +240,7 @@ impl EffectRt {
             (EffectRt::Gate(e), EffectParams::Gate(p)) => e.process(p, l, r),
             (EffectRt::Clean(e), EffectParams::Clean(p)) => e.process(p, l, r),
             (EffectRt::Ott(e), EffectParams::Ott(p)) => e.process(p, l, r),
+            (EffectRt::EmberEq(e), EffectParams::EmberEq(p)) => e.process(p, l, r),
             _ => {} // kind mismatch: engine rebuilds state on next sync
         }
     }

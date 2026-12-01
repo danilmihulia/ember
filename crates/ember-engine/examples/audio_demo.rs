@@ -79,6 +79,17 @@ fn main() {
     }
     p.audio_clip_mut(vid).unwrap().pitch_notes = notes;
     p.playlist_rows = p.playlist_rows.max(row + 6);
+    // Ember EQ on the 808: tighten the low end, tame boom with a dynamic band.
+    {
+        use ember_dsp::effects::{BandKind, EffectParams, EmberEqParams, EqBand};
+        let mut e = EmberEqParams::default();
+        e.bands[0] = EqBand { on: true, kind: BandKind::LowCut, freq: 28.0, slope: 48, q: 0.707, ..Default::default() };
+        e.bands[2] = EqBand { on: true, kind: BandKind::Bell, freq: 70.0, gain: -4.0, q: 1.4, dynamic: true, threshold: -18.0, ..Default::default() };
+        e.bands[4] = EqBand { on: true, kind: BandKind::Bell, freq: 900.0, gain: 3.0, q: 1.2, ..Default::default() };
+        e.bands[7] = EqBand { on: true, kind: BandKind::HighCut, freq: 6000.0, slope: 24, q: 0.707, ..Default::default() };
+        let id = p.alloc_id();
+        p.mixer[4].effects.insert(0, ember_engine::project::FxSlot { id, bypass: false, params: EffectParams::EmberEq(e) });
+    }
     let out = dir.join("audio_demo.ember");
     p.save(&out).unwrap();
     let check = render(&p, PlayMode::Song, 1, 0.0, 48000);

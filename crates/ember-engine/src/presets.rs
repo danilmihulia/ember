@@ -32,20 +32,14 @@ impl VocalPreset {
         let clean = |red: f32, breath: f32| EffectParams::Clean(CleanParams { reduction: red, sensitivity: 0.5, breath });
         let tune = |speed: f32, amount: f32| EffectParams::Tune(TuneParams { key, scale, speed, amount, humanize: 0.3, mix: 1.0 });
         let eq = |hp: f32, mud: f32, presence: f32, air: f32| {
-            EffectParams::Eq(EqParams {
-                hp_on: true,
-                hp_freq: hp,
-                low_freq: 120.0,
-                low_gain: 0.0,
-                mid1_freq: 300.0,
-                mid1_gain: mud,
-                mid1_q: 1.0,
-                mid2_freq: 3200.0,
-                mid2_gain: presence,
-                mid2_q: 0.8,
-                high_freq: 10000.0,
-                high_gain: air,
-            })
+            let mut p = EmberEqParams::default();
+            p.bands[0] = EqBand { on: true, kind: BandKind::LowCut, freq: hp, slope: 24, q: 0.707, ..Default::default() };
+            p.bands[2] = EqBand { on: true, kind: BandKind::Bell, freq: 300.0, gain: mud, q: 1.0, ..Default::default() };
+            p.bands[4] = EqBand { on: true, kind: BandKind::Bell, freq: 3200.0, gain: presence, q: 0.8, ..Default::default() };
+            // Harshness: cut 4.5 kHz only when it gets loud.
+            p.bands[5] = EqBand { on: true, kind: BandKind::Bell, freq: 4500.0, gain: -4.0, q: 2.5, dynamic: true, threshold: -28.0, ..Default::default() };
+            p.bands[6] = EqBand { on: true, kind: BandKind::HighShelf, freq: 10000.0, gain: air, q: 0.707, ..Default::default() };
+            EffectParams::EmberEq(p)
         };
         let comp = |thr: f32, ratio: f32, att: f32, rel: f32, makeup: f32| EffectParams::Comp(CompParams { threshold: thr, ratio, attack: att, release: rel, knee: 6.0, makeup, mix: 1.0, sidechain: None });
         let deess = |thr: f32| EffectParams::DeEss(DeEssParams { freq: 6500.0, threshold: thr, range: 8.0, split: true, listen: false });
