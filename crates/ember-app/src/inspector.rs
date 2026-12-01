@@ -286,6 +286,36 @@ fn track(app: &mut EmberApp, ui: &mut egui::Ui, ti: usize) {
             }
         });
     }
+    if ti > 0 {
+        let mut pick = None;
+        ui.horizontal(|ui| {
+            egui::ComboBox::from_id_salt("vocal_preset").selected_text("Load vocal chain…").width(200.0).show_ui(ui, |ui| {
+                for v in ember_engine::presets::VocalPreset::ALL {
+                    if ui.selectable_label(false, v.name()).clicked() {
+                        pick = Some(v);
+                    }
+                }
+            })
+            .response
+            .on_hover_text("Replaces this track's effects with a ready vocal chain (undo: Cmd+Z)");
+        });
+        if let Some(v) = pick {
+            // Keep the key/scale of an Ember Tune already on the track; otherwise chromatic (safe in any key).
+            let (key, scale) = t
+                .effects
+                .iter()
+                .find_map(|f| match &f.params {
+                    ember_dsp::effects::EffectParams::Tune(tp) => Some((tp.key, tp.scale)),
+                    _ => None,
+                })
+                .unwrap_or((0, ember_dsp::effects::Scale::Chromatic));
+            app.checkpoint();
+            app.project.apply_vocal_preset(ti, v, key, scale);
+            app.status = format!("Loaded vocal chain \"{}\" — set the song key in Ember Tune", v.name());
+            app.touch();
+            return;
+        }
+    }
     let mut structural: Option<Box<dyn FnOnce(&mut ember_engine::project::MixerTrack)>> = None;
     let n = t2.effects.len();
     let track_names: Vec<String> = app.project.mixer.iter().enumerate().map(|(i, m)| format!("{i}: {}", m.name)).collect();
@@ -369,6 +399,17 @@ fn effect_ui(ui: &mut egui::Ui, idx: usize, p: &mut EffectParams, tracks: &[Stri
             c |= param_log(ui, "Release", &mut e.release, 5.0..=2000.0, " ms");
             c |= param_log(ui, "Detector HP", &mut e.sidechain_hp, 20.0..=2000.0, " Hz");
             ui.label(RichText::new("Ratio 2–4 = gentle expander, 20 = hard gate").small().color(theme::TEXT_DIM));
+        }
+        EffectParams::Ott(e) => {
+            c |= param(ui, "Depth", &mut e.depth, 0.0..=1.0, "");
+            c |= param_log(ui, "Time", &mut e.time, 0.1..=4.0, "x");
+            c |= param(ui, "Upward", &mut e.upward, 0.0..=1.0, "");
+            c |= param(ui, "Downward", &mut e.downward, 0.0..=1.0, "");
+            c |= param(ui, "Low", &mut e.low_gain, -12.0..=12.0, " dB");
+            c |= param(ui, "Mid", &mut e.mid_gain, -12.0..=12.0, " dB");
+            c |= param(ui, "High", &mut e.high_gain, -12.0..=12.0, " dB");
+            c |= param(ui, "In", &mut e.in_gain, -12.0..=12.0, " dB");
+            c |= param(ui, "Out", &mut e.out_gain, -12.0..=12.0, " dB");
         }
         EffectParams::Clean(e) => {
             c |= param(ui, "Noise reduction", &mut e.reduction, 0.0..=30.0, " dB");

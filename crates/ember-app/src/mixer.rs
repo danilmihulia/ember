@@ -84,7 +84,12 @@ fn strip(app: &mut EmberApp, ui: &mut egui::Ui, ti: usize) {
                     }
                 });
                 let fx_names: Vec<&str> = t.effects.iter().map(|s| s.params.kind().name()).collect();
-                ui.label(RichText::new(if fx_names.is_empty() { "—".to_string() } else { fx_names.join("\n") }).small().color(theme::TEXT_DIM));
+                let text = match fx_names.len() {
+                    0 => "—".to_string(),
+                    1..=3 => fx_names.join("\n"),
+                    n => format!("{}\n{}\n+{} more", fx_names[0], fx_names[1], n - 2),
+                };
+                ui.label(RichText::new(text).small().color(theme::TEXT_DIM)).on_hover_text(fx_names.join("\n"));
                 if gr > 0.5 {
                     ui.label(RichText::new(format!("GR {gr:.1} dB")).small().color(theme::WARN));
                 }

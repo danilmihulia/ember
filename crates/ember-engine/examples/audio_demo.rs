@@ -46,9 +46,7 @@ fn main() {
     p.comp_select(group, 1, 4 * BAR_TICKS, 5 * BAR_TICKS);
     p.playlist_rows = p.playlist_rows.max(trow + 2);
     p.mixer[7].name = "Vox".into();
-    let tune = p.add_effect(7, ember_dsp::effects::EffectKind::Tune);
-    let _ = tune;
-    p.add_effect(7, ember_dsp::effects::EffectKind::Comp);
+    p.apply_vocal_preset(7, ember_engine::presets::VocalPreset::RapLead, 0, ember_dsp::effects::Scale::Minor);
     p.loop_region = Some((2 * BAR_TICKS, 4 * BAR_TICKS));
     let out = dir.join("audio_demo.ember");
     p.save(&out).unwrap();

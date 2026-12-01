@@ -39,6 +39,8 @@ were used.
 | `effects/clean.rs` Ember Clean | Minimum-statistics noise floor (sub-window minima, bias factor) + spectral gating with floor, temporal release and max-over-neighbours smoothing; breath = flat, quiet frames | R. Martin, "Noise power spectral density estimation based on optimal smoothing and minimum statistics" (IEEE TSAP 2001), simplified; spectral subtraction/Wiener gain (S. Boll 1979). Breath detector is our own |
 | `effects/deess.rs` | Band-limited envelope detector, complementary high-band reduction (dynamic EQ) | Textbook dynamics processing |
 | `effects/gate.rs` | Downward expander/gate with hold and hysteresis, high-passed detector | Textbook dynamics processing |
+| `effects/ott.rs` Ember OTT | 3-band upward/downward compressor on Linkwitz–Riley 4th-order crossovers with low-band all-pass compensation | S. Linkwitz (1976) crossover; textbook multiband dynamics. Thresholds/times are our own tuning |
+| `presets.rs` | Vocal chains made only of Ember effects | Our own settings |
 | `midi.rs` | MIDI 1.0 message parsing, sustain-pedal note holding | MIDI 1.0 specification (public) |
 | `take.rs`, comping | Latency-compensated take placement, split-and-mute comping with short boundary fades | Standard recording practice; our own implementation |
 

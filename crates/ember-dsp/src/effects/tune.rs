@@ -261,19 +261,26 @@ impl Tune {
                 let per = self.period as f64;
                 let ratio = 2f32.powf(self.corr / 12.0).clamp(0.5, 2.0) as f64;
                 let half = (per.round() as usize).max(2);
-                // Analysis marks: one per input period, the latest whose grain is complete.
-                if self.ana_mark + per > self.n as f64 || self.ana_mark < t as f64 - 4.0 * per {
-                    self.ana_mark = (self.n as f64 - per).floor();
-                }
-                while self.ana_mark + 2.0 * per <= self.n as f64 {
-                    self.ana_mark += per;
-                }
                 if self.syn_mark < t as f64 || self.syn_mark > t as f64 + 4.0 * per {
                     self.syn_mark = t as f64 + per;
                 }
+                // Analysis marks sit on a grid one input period apart; each grain is
+                // taken from the mark closest in time to where it is laid down, so
+                // the sound never moves earlier or later than the dry signal.
+                if (self.ana_mark - self.syn_mark).abs() > 8.0 * per {
+                    self.ana_mark = self.syn_mark;
+                }
                 // Lay grains whose first sample is due now.
                 while self.syn_mark - per <= t as f64 + 1.0 {
-                    let a = (self.ana_mark.round() as usize).min(self.n.saturating_sub(half + 1));
+                    let k = ((self.syn_mark - self.ana_mark) / per).round();
+                    self.ana_mark += k * per;
+                    // Low voices: if that mark's grain has not fully arrived yet, use the
+                    // previous one (still on the grid, so the pitch stays exact).
+                    let mut am = self.ana_mark;
+                    while am + half as f64 + 1.0 > self.n as f64 && am > per {
+                        am -= per;
+                    }
+                    let a = am.round().max(0.0) as usize;
                     self.grain(self.syn_mark.round() as usize, a, half, (1.0 / ratio) as f32);
                     self.syn_mark += per / ratio;
                 }
@@ -486,5 +493,27 @@ mod tests {
         // 5 s of stereo audio; generous bound for debug-ish test builds.
         assert!(secs < 1.0, "5 s took {secs:.3} s");
         println!("Ember Tune: 5 s in {:.1} ms ({:.0}x realtime)", secs * 1000.0, 5.0 / secs);
+    }
+
+    #[test]
+    fn sharp_onset_after_silence_is_not_moved() {
+        // Silence, then a voice starting at sample 24000: output must start exactly
+        // `latency` later — never earlier (regression: grains were taken from too-new input).
+        let sr = 48000.0;
+        for hz in [110.0f32, 180.0, 330.0] {
+            let mut x = vec![0.0f32; 24000];
+            x.extend(vowel(&|_| hz, sr, 24000));
+            let mut t = Tune::new(sr);
+            let d = t.latency();
+            let mut l = x.clone();
+            let mut r = x.clone();
+            for (a, b) in l.chunks_mut(256).zip(r.chunks_mut(256)) {
+                t.process(&TuneParams { speed: 0.0, ..Default::default() }, a, b);
+            }
+            let first_in = x.iter().position(|v| v.abs() > 0.01).unwrap();
+            let first_out = l.iter().position(|v| v.abs() > 0.01).unwrap();
+            assert!(first_out + 2 >= first_in + d, "{hz} Hz: output starts {} samples early", (first_in + d) as i64 - first_out as i64);
+            assert!(first_out <= first_in + d + 64, "{hz} Hz: output starts late by {}", first_out as i64 - (first_in + d) as i64);
+        }
     }
 }

@@ -388,3 +388,47 @@ fn tune_on_a_vocal_track_keeps_it_on_the_beat() {
         assert!((on as i64 - 96000).abs() < 300, "{kinds:?}: onset at {on} (expected ~96000)");
     }
 }
+
+#[test]
+fn vocal_presets_are_clean_loud_and_on_the_beat() {
+    use ember_dsp::effects::Scale;
+    use ember_engine::presets::VocalPreset;
+    use std::sync::Arc;
+    let sr = 48000.0;
+    // Vowel-ish "vocal": pulse train at 180 Hz with a phrase and a pause, plus light hiss.
+    let mut ph = 0.0f32;
+    let mut rng = ember_dsp::util::Rng::new(3);
+    let vox: Vec<f32> = (0..(sr * 3.0) as usize)
+        .map(|i| {
+            let t = i as f32 / sr;
+            ph += 180.0 / sr;
+            let p = if ph >= 1.0 {
+                ph -= 1.0;
+                0.6
+            } else {
+                0.0
+            };
+            let on = (0.0..2.2).contains(&t);
+            (if on { p } else { 0.0 }) + (rng.next_f32() - 0.5) * 0.002
+        })
+        .collect();
+    for preset in VocalPreset::ALL {
+        let mut p = Project::empty();
+        p.bpm = 120.0;
+        p.add_audio_clip("vox.wav".into(), Arc::new(ember_dsp::sample::SampleData::mono(sr, vox.clone())), 0, 384, 1);
+        p.apply_vocal_preset(1, preset, 0, Scale::Minor);
+        assert!(!p.mixer[1].effects.is_empty());
+        let r = render(&p, PlayMode::Song, 1, 2.0, 48000);
+        let peak = r.left.iter().chain(&r.right).fold(0.0f32, |m, x| m.max(x.abs()));
+        assert!(r.left.iter().all(|x| x.is_finite()), "{preset:?}");
+        assert!(peak > 0.05 && peak < 1.5, "{preset:?}: peak {peak}");
+        let on = first_onset(&r.left, 0, 0.02).unwrap();
+        // The vowel's first pulse is at +266 samples; nothing may leak in before it.
+        assert!((on as i64 - 96266).abs() < 64, "{preset:?}: onset at {on}");
+        let pre = r.left[90000..96200].iter().fold(0.0f32, |m, x| m.max(x.abs()));
+        assert!(pre < 0.01, "{preset:?}: sound before the vocal ({pre})");
+        // Survives save/load.
+        let q = Project::from_json(&p.to_json()).unwrap();
+        assert_eq!(q.mixer[1].effects.len(), p.mixer[1].effects.len());
+    }
+}

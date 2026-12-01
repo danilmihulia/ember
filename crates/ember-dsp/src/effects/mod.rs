@@ -10,6 +10,7 @@ pub mod delay;
 pub mod eq;
 pub mod gate;
 pub mod limiter;
+pub mod ott;
 pub mod reverb;
 pub mod sat;
 pub mod tune;
@@ -24,6 +25,7 @@ pub use tune::{Scale, Tune, TuneParams};
 pub use clean::{Clean, CleanParams};
 pub use deess::{DeEss, DeEssParams};
 pub use gate::{Gate, GateParams};
+pub use ott::{Ott, OttParams};
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum EffectParams {
@@ -37,6 +39,7 @@ pub enum EffectParams {
     DeEss(DeEssParams),
     Gate(GateParams),
     Clean(CleanParams),
+    Ott(OttParams),
 }
 
 /// Stable discriminant, used to check whether runtime state can be reused.
@@ -52,16 +55,18 @@ pub enum EffectKind {
     DeEss,
     Gate,
     Clean,
+    Ott,
 }
 
 impl EffectKind {
-    pub const ALL: [EffectKind; 10] = [
+    pub const ALL: [EffectKind; 11] = [
         EffectKind::Tune,
         EffectKind::Clean,
         EffectKind::Gate,
         EffectKind::DeEss,
         EffectKind::Eq,
         EffectKind::Comp,
+        EffectKind::Ott,
         EffectKind::Sat,
         EffectKind::Reverb,
         EffectKind::Delay,
@@ -80,6 +85,7 @@ impl EffectKind {
             EffectKind::DeEss => "De-esser",
             EffectKind::Gate => "Gate",
             EffectKind::Clean => "Ember Clean",
+            EffectKind::Ott => "Ember OTT",
         }
     }
 
@@ -95,6 +101,7 @@ impl EffectKind {
             EffectKind::DeEss => EffectParams::DeEss(Default::default()),
             EffectKind::Gate => EffectParams::Gate(Default::default()),
             EffectKind::Clean => EffectParams::Clean(Default::default()),
+            EffectKind::Ott => EffectParams::Ott(Default::default()),
         }
     }
 }
@@ -112,6 +119,7 @@ impl EffectParams {
             EffectParams::DeEss(_) => EffectKind::DeEss,
             EffectParams::Gate(_) => EffectKind::Gate,
             EffectParams::Clean(_) => EffectKind::Clean,
+            EffectParams::Ott(_) => EffectKind::Ott,
         }
     }
 
@@ -141,6 +149,7 @@ pub enum EffectRt {
     DeEss(DeEss),
     Gate(Gate),
     Clean(Box<Clean>),
+    Ott(Ott),
 }
 
 impl EffectRt {
@@ -157,6 +166,7 @@ impl EffectRt {
             EffectKind::DeEss => EffectRt::DeEss(DeEss::new(sr)),
             EffectKind::Gate => EffectRt::Gate(Gate::new(sr)),
             EffectKind::Clean => EffectRt::Clean(Box::new(Clean::new(sr))),
+            EffectKind::Ott => EffectRt::Ott(Ott::new(sr)),
         }
     }
 
@@ -172,6 +182,7 @@ impl EffectRt {
             EffectRt::DeEss(_) => EffectKind::DeEss,
             EffectRt::Gate(_) => EffectKind::Gate,
             EffectRt::Clean(_) => EffectKind::Clean,
+            EffectRt::Ott(_) => EffectKind::Ott,
         }
     }
 
@@ -191,6 +202,7 @@ impl EffectRt {
             EffectRt::Limiter(l) => l.gain_reduction_db(),
             EffectRt::DeEss(d) => d.gain_reduction_db(),
             EffectRt::Gate(g) => g.gain_reduction_db().min(24.0),
+            EffectRt::Ott(o) => o.gain_reduction_db(),
             _ => 0.0,
         }
     }
@@ -207,6 +219,7 @@ impl EffectRt {
             (EffectRt::DeEss(e), EffectParams::DeEss(p)) => e.process(p, l, r),
             (EffectRt::Gate(e), EffectParams::Gate(p)) => e.process(p, l, r),
             (EffectRt::Clean(e), EffectParams::Clean(p)) => e.process(p, l, r),
+            (EffectRt::Ott(e), EffectParams::Ott(p)) => e.process(p, l, r),
             _ => {} // kind mismatch: engine rebuilds state on next sync
         }
     }
