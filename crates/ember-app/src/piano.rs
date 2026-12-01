@@ -1,9 +1,12 @@
 //! Piano roll for the selected channel in the current pattern.
 //!
-//! Click empty grid: add note · drag note: move · drag right edge: resize ·
-//! right-click: delete · Alt+click: toggle 808 slide · scroll wheel over a note: velocity.
+//! Click empty grid: add note · drag empty grid: box-select · click note: select
+//! (Shift: add) · drag note: move the selection · drag right edge: resize ·
+//! right-click: delete · Alt+click: toggle 808 slide · Cmd+wheel over a note: velocity.
+//! Keys: Cmd+A/C/X/V/D, Delete, ↑↓ transpose (Shift: octave), ←→ move by snap.
 
-use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind};
+use eframe::egui::{self, Align2, Color32, FontId, Key, Modifiers, Pos2, Rect, RichText, Sense, Stroke, StrokeKind};
+use ember_engine::edit;
 use ember_engine::project::{Note, STEP_TICKS};
 
 use crate::app::{EmberApp, Selection};
@@ -14,11 +17,13 @@ const KEYS_W: f32 = 46.0;
 const LOW_KEY: u8 = 24; // C1
 const HIGH_KEY: u8 = 96; // C7
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 enum Drag {
     None,
-    Move { idx: usize, grab_ticks: i64, grab_key: i32, orig: Note },
-    Resize { idx: usize, orig: Note },
+    /// Moving the selection: offsets come from the grabbed note; `orig` = list before the drag.
+    Move { anchor: Note, grab_ticks: i64, grab_key: i32, orig: Vec<Note> },
+    Resize { anchor: Note, orig: Vec<Note> },
+    Box { from: Pos2 },
 }
 
 pub struct PianoState {
@@ -30,11 +35,115 @@ pub struct PianoState {
     pub new_len: u32,
     drag: Drag,
     scrolled_to_notes: bool,
+    /// Selected notes (indices into the channel's sorted note list).
+    pub(crate) selected: Vec<usize>,
+    /// Which (pattern, channel) the selection belongs to.
+    pub(crate) sel_owner: (u32, u32),
+    clipboard: Vec<Note>,
+    clip_span: u32,
+    paste_at: u32,
 }
 
 impl Default for PianoState {
     fn default() -> Self {
-        Self { zoom: 28.0, snap: STEP_TICKS, new_len: STEP_TICKS, drag: Drag::None, scrolled_to_notes: false }
+        Self { zoom: 28.0, snap: STEP_TICKS, new_len: STEP_TICKS, drag: Drag::None, scrolled_to_notes: false, selected: vec![], sel_owner: (0, 0), clipboard: vec![], clip_span: 0, paste_at: 0 }
+    }
+}
+
+/// Apply `f` to the channel's notes in the current pattern (one undo step) and
+/// grow the pattern if notes now reach past its end.
+fn modify(app: &mut EmberApp, chan: u32, f: impl FnOnce(&mut Vec<Note>) -> Vec<usize>) {
+    app.checkpoint();
+    let pat = app.current_pattern;
+    let mut sel = vec![];
+    if let Some(pt) = app.project.pattern_mut(pat) {
+        let list = pt.notes.entry(chan).or_default();
+        sel = f(list);
+        let need = edit::steps_needed(list);
+        if need > pt.steps {
+            pt.steps = need.min(256);
+        }
+    }
+    app.piano.selected = sel;
+    app.touch();
+}
+
+fn keyboard(app: &mut EmberApp, ui: &egui::Ui, chan: u32, pat_ticks: u32) {
+    if ui.ctx().egui_wants_keyboard_input() {
+        return;
+    }
+    let cmd = Modifiers::COMMAND;
+    let (all, copy, cut, paste, dup, del) = ui.input_mut(|i| {
+        (
+            i.consume_key(cmd, Key::A),
+            i.consume_key(cmd, Key::C),
+            i.consume_key(cmd, Key::X),
+            i.consume_key(cmd, Key::V),
+            i.consume_key(cmd, Key::D),
+            i.consume_key(Modifiers::NONE, Key::Delete) || i.consume_key(Modifiers::NONE, Key::Backspace),
+        )
+    });
+    let (up, down, oct_up, oct_down, left, right) = ui.input_mut(|i| {
+        (
+            i.consume_key(Modifiers::NONE, Key::ArrowUp),
+            i.consume_key(Modifiers::NONE, Key::ArrowDown),
+            i.consume_key(Modifiers::SHIFT, Key::ArrowUp),
+            i.consume_key(Modifiers::SHIFT, Key::ArrowDown),
+            i.consume_key(Modifiers::NONE, Key::ArrowLeft),
+            i.consume_key(Modifiers::NONE, Key::ArrowRight),
+        )
+    });
+    let count = app.project.pattern(app.current_pattern).map_or(0, |p| p.notes_for(chan).len());
+    let sel = app.piano.selected.clone();
+    if all {
+        app.piano.selected = (0..count).collect();
+    }
+    if (copy || cut) && !sel.is_empty() {
+        let notes = app.project.pattern(app.current_pattern).map(|p| p.notes_for(chan).to_vec()).unwrap_or_default();
+        let (clip, span) = edit::copy(&notes, &sel);
+        let first = sel.iter().filter_map(|&i| notes.get(i)).map(|n| n.start).min().unwrap_or(0);
+        app.piano.clipboard = clip;
+        app.piano.clip_span = span;
+        app.piano.paste_at = first + span;
+        app.status = format!("{} notes copied", sel.len());
+        if cut {
+            modify(app, chan, |l| {
+                edit::delete(l, &sel);
+                vec![]
+            });
+            app.piano.paste_at = first;
+        }
+    }
+    if paste && !app.piano.clipboard.is_empty() {
+        let (clip, at) = (app.piano.clipboard.clone(), app.piano.paste_at);
+        let mut end = at;
+        modify(app, chan, |l| {
+            let (s, _) = edit::paste(l, &clip, at);
+            end = at;
+            s
+        });
+        app.piano.paste_at = end + app.piano.clip_span;
+    }
+    if dup && !sel.is_empty() {
+        modify(app, chan, |l| edit::duplicate(l, &sel).0);
+    }
+    if del && !sel.is_empty() {
+        modify(app, chan, |l| {
+            edit::delete(l, &sel);
+            vec![]
+        });
+    }
+    let semis = if up { 1 } else if down { -1 } else if oct_up { 12 } else if oct_down { -12 } else { 0 };
+    if semis != 0 && !sel.is_empty() {
+        modify(app, chan, |l| edit::transpose(l, &sel, semis));
+        if let Some(n) = app.piano.selected.first().and_then(|&i| app.project.pattern(app.current_pattern).and_then(|p| p.notes_for(chan).get(i).copied())) {
+            app.preview(chan, n.key, true);
+        }
+    }
+    let step = app.piano.snap.max(1) as i64;
+    let dt = if left { -step } else if right { step } else { 0 };
+    if dt != 0 && !sel.is_empty() {
+        modify(app, chan, |l| edit::nudge(l, &sel, dt, pat_ticks));
     }
 }
 
@@ -82,9 +191,20 @@ pub fn show(app: &mut EmberApp, ui: &mut egui::Ui) {
         });
         ui.label("Zoom");
         ui.add(egui::Slider::new(&mut app.piano.zoom, 10.0..=80.0).show_value(false));
-        ui.label(RichText::new("Alt+click = slide · Cmd+wheel on note = velocity").small().color(theme::TEXT_DIM));
+        if ui.button("Quantize").on_hover_text("Snap note starts to the grid (the selection, or every note)").clicked() {
+            let (sel, grid) = (app.piano.selected.clone(), app.piano.snap.max(1));
+            modify(app, chan_id, |l| edit::quantize(l, &sel, grid, 1.0));
+        }
+        ui.label(RichText::new("Drag empty: select · Cmd+C/V/D · arrows: move · Alt+click: slide · Cmd+wheel: velocity").small().color(theme::TEXT_DIM));
     });
     ui.separator();
+    // A new pattern or channel starts with an empty selection.
+    if app.piano.sel_owner != (app.current_pattern, chan_id) {
+        app.piano.sel_owner = (app.current_pattern, chan_id);
+        app.piano.selected.clear();
+        app.piano.paste_at = 0;
+    }
+    keyboard(app, ui, chan_id, pat_ticks);
 
     let notes: Vec<Note> = app.project.pattern(app.current_pattern).map(|p| p.notes_for(chan_id).to_vec()).unwrap_or_default();
     let tick_w = app.piano.zoom / STEP_TICKS as f32;
@@ -143,12 +263,20 @@ pub fn show(app: &mut EmberApp, ui: &mut egui::Ui) {
             let alpha = (80.0 + n.vel * 175.0) as u8;
             let fill = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha);
             painter.rect_filled(r, 2.0, fill);
-            let selected = matches!(app.piano.drag, Drag::Move { idx, .. } | Drag::Resize { idx, .. } if idx == i);
-            painter.rect_stroke(r, 2.0, Stroke::new(if selected { 2.0 } else { 1.0 }, if n.slide { theme::SLIDE } else { Color32::BLACK }), StrokeKind::Inside);
+            let selected = app.piano.selected.contains(&i);
+            let edge = if selected { theme::TEXT } else if n.slide { theme::SLIDE } else { Color32::BLACK };
+            painter.rect_stroke(r, 2.0, Stroke::new(if selected { 2.0 } else { 1.0 }, edge), StrokeKind::Inside);
             if n.slide {
                 // Slide marker: small triangle at the note start.
                 let a = r.left_center();
                 painter.add(egui::Shape::convex_polygon(vec![a + egui::vec2(2.0, 4.0), a + egui::vec2(8.0, -4.0), a + egui::vec2(8.0, 4.0)], theme::SLIDE, Stroke::NONE));
+            }
+        }
+        if let Drag::Box { from } = app.piano.drag {
+            if let Some(to) = resp.interact_pointer_pos() {
+                let r = Rect::from_two_pos(from, to);
+                painter.rect_filled(r, 0.0, theme::ACCENT.gamma_multiply(0.12));
+                painter.rect_stroke(r, 0.0, Stroke::new(1.0, theme::ACCENT), StrokeKind::Inside);
             }
         }
         if let Some(t) = playhead {
@@ -182,11 +310,16 @@ pub fn show(app: &mut EmberApp, ui: &mut egui::Ui) {
             if dy != 0.0 && ui.input(|i| i.modifiers.command) {
                 if let Some((i, _)) = hit(p) {
                     app.checkpoint();
+                    // Over a selected note: the whole selection changes.
+                    let targets: Vec<usize> = if app.piano.selected.contains(&i) { app.piano.selected.clone() } else { vec![i] };
                     if let Some(pn) = app.project.pattern_mut(app.current_pattern).and_then(|pt| pt.notes.get_mut(&chan_id)) {
-                        if let Some(n) = pn.get_mut(i) {
-                            n.vel = (n.vel + dy.signum() * 0.05).clamp(0.05, 1.0);
+                        for t in targets {
+                            if let Some(n) = pn.get_mut(t) {
+                                n.vel = (n.vel + dy.signum() * 0.05).clamp(0.05, 1.0);
+                            }
                         }
                     }
+                    app.touch();
                 }
             }
         }
@@ -195,55 +328,94 @@ pub fn show(app: &mut EmberApp, ui: &mut egui::Ui) {
             if let Some(p) = pointer.filter(|p| p.x >= grid_left) {
                 if let Some((i, edge)) = hit(p) {
                     app.checkpoint();
+                    if !app.piano.selected.contains(&i) {
+                        app.piano.selected = vec![i];
+                    }
                     let n = notes[i];
                     app.piano.drag = if edge {
-                        Drag::Resize { idx: i, orig: n }
+                        Drag::Resize { anchor: n, orig: notes.clone() }
                     } else {
-                        Drag::Move { idx: i, grab_ticks: to_tick(p.x) - n.start as i64, grab_key: to_key(p.y) - n.key as i32, orig: n }
+                        Drag::Move { anchor: n, grab_ticks: to_tick(p.x) - n.start as i64, grab_key: to_key(p.y) - n.key as i32, orig: notes.clone() }
                     };
+                } else {
+                    app.piano.drag = Drag::Box { from: p };
                 }
             }
         }
         if resp.dragged() {
             if let Some(p) = pointer {
-                let drag = app.piano.drag;
+                let drag = app.piano.drag.clone();
+                let sel = app.piano.selected.clone();
                 if let Some(list) = app.project.pattern_mut(app.current_pattern).and_then(|pt| pt.notes.get_mut(&chan_id)) {
                     match drag {
-                        Drag::Move { idx, grab_ticks, grab_key, orig } => {
-                            if let Some(n) = list.get_mut(idx) {
-                                let start = snap_down(to_tick(p.x) - grab_ticks).clamp(0, pat_ticks as i64 - 1) as u32;
-                                let key = (to_key(p.y) - grab_key).clamp(LOW_KEY as i32, HIGH_KEY as i32) as u8;
-                                let moved_key = key != n.key;
-                                n.start = start;
-                                n.key = key;
-                                let _ = orig;
-                                if moved_key {
-                                    app.dirty = true;
+                        Drag::Move { anchor, grab_ticks, grab_key, orig } => {
+                            // One offset for the whole selection, kept inside the pattern / key range.
+                            let picked: Vec<&Note> = sel.iter().filter_map(|&i| orig.get(i)).collect();
+                            let min_s = picked.iter().map(|n| n.start as i64).min().unwrap_or(0);
+                            let max_s = picked.iter().map(|n| n.start as i64).max().unwrap_or(0);
+                            let min_k = picked.iter().map(|n| n.key as i32).min().unwrap_or(60);
+                            let max_k = picked.iter().map(|n| n.key as i32).max().unwrap_or(60);
+                            let want = snap_down(to_tick(p.x) - grab_ticks);
+                            let dt = (want - anchor.start as i64).max(-min_s).min(pat_ticks as i64 - 1 - max_s);
+                            let dk = ((to_key(p.y) - grab_key) - anchor.key as i32).max(LOW_KEY as i32 - min_k).min(HIGH_KEY as i32 - max_k);
+                            let before_key = sel.first().and_then(|&i| list.get(i)).map(|n| n.key);
+                            *list = orig.clone();
+                            for &i in &sel {
+                                if let Some(n) = list.get_mut(i) {
+                                    n.start = (n.start as i64 + dt) as u32;
+                                    n.key = (n.key as i32 + dk) as u8;
+                                }
+                            }
+                            if before_key != sel.first().and_then(|&i| list.get(i)).map(|n| n.key) {
+                                app.dirty = true;
+                            }
+                        }
+                        Drag::Resize { anchor, orig } => {
+                            let end = ((to_tick(p.x) + snap / 2) / snap) * snap;
+                            let d = end - (anchor.start + anchor.len) as i64;
+                            let min_len = snap.min(STEP_TICKS as i64 / 2).max(1);
+                            *list = orig.clone();
+                            for &i in &sel {
+                                if let Some(n) = list.get_mut(i) {
+                                    n.len = (n.len as i64 + d).max(min_len) as u32;
                                 }
                             }
                         }
-                        Drag::Resize { idx, orig } => {
-                            if let Some(n) = list.get_mut(idx) {
-                                let end = ((to_tick(p.x) + snap / 2) / snap) * snap;
-                                n.len = (end - orig.start as i64).max(snap.min(STEP_TICKS as i64 / 2).max(1)) as u32;
-                            }
-                        }
-                        Drag::None => {}
+                        Drag::Box { .. } | Drag::None => {}
                     }
                     app.touch();
                 }
             }
         }
         if resp.drag_stopped() {
-            if let Drag::Move { idx, .. } = app.piano.drag {
-                if let Some(n) = app.project.pattern(app.current_pattern).and_then(|pt| pt.notes_for(chan_id).get(idx).copied()) {
-                    app.preview(chan_id, n.key, true);
+            match app.piano.drag.clone() {
+                Drag::Move { .. } => {
+                    let sel = app.piano.selected.clone();
+                    if let Some(list) = app.project.pattern_mut(app.current_pattern).and_then(|pt| pt.notes.get_mut(&chan_id)) {
+                        // Re-sort and keep the moved notes selected.
+                        app.piano.selected = edit::transpose(list, &sel, 0);
+                    }
+                    if let Some(n) = app.piano.selected.first().and_then(|&i| app.project.pattern(app.current_pattern).and_then(|pt| pt.notes_for(chan_id).get(i).copied())) {
+                        app.preview(chan_id, n.key, true);
+                    }
                 }
+                Drag::Box { from } => {
+                    if let Some(to) = pointer {
+                        let sel = edit::select_rect(&notes, to_tick(from.x) as u32, to_tick(to.x) as u32, to_key(from.y) as u8, to_key(to.y) as u8);
+                        if ui.input(|i| i.modifiers.shift) {
+                            for i in sel {
+                                if !app.piano.selected.contains(&i) {
+                                    app.piano.selected.push(i);
+                                }
+                            }
+                        } else {
+                            app.piano.selected = sel;
+                        }
+                    }
+                }
+                _ => {}
             }
             app.piano.drag = Drag::None;
-            if let Some(list) = app.project.pattern_mut(app.current_pattern).and_then(|pt| pt.notes.get_mut(&chan_id)) {
-                list.sort_by_key(|n| (n.start, n.key));
-            }
         }
 
         if resp.clicked() {
@@ -256,7 +428,23 @@ pub fn show(app: &mut EmberApp, ui: &mut egui::Ui) {
                             n.slide = !n.slide;
                         }
                     }
-                    Some(_) => {}
+                    Some((i, _)) => {
+                        let shift = ui.input(|i| i.modifiers.shift);
+                        if shift {
+                            if let Some(k) = app.piano.selected.iter().position(|&x| x == i) {
+                                app.piano.selected.remove(k);
+                            } else {
+                                app.piano.selected.push(i);
+                            }
+                        } else {
+                            app.piano.selected = vec![i];
+                        }
+                        app.preview(chan_id, notes[i].key, true);
+                    }
+                    None if !app.piano.selected.is_empty() => {
+                        // First click on empty space just clears the selection.
+                        app.piano.selected.clear();
+                    }
                     None => {
                         let start = snap_down(to_tick(p.x)) as u32;
                         if start < pat_ticks {
@@ -283,6 +471,8 @@ pub fn show(app: &mut EmberApp, ui: &mut egui::Ui) {
                             list.remove(i);
                         }
                     }
+                    app.piano.selected.clear();
+                    app.touch();
                 }
             }
         }

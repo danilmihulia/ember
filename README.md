@@ -54,6 +54,9 @@ Saturator (Tape/Tube/Clip/Fold), Reverb, Delay (tempo-synced, ping-pong), Limite
 | F5 / F6 / F7 / F8 / F9 | Playlist / Channel Rack / Piano Roll / Pitch / Mixer |
 | Delete / Backspace | Remove the selected audio clip |
 | Piano Roll: click / drag / right-click | Add / move or resize / delete note |
+| Piano Roll: drag on empty grid, Shift+click | Box-select, add to selection |
+| Piano Roll: Cmd+A / C / X / V / D, Delete | Select all / copy / cut / paste / duplicate / delete |
+| Piano Roll: ↑ ↓ (Shift: octave), ← → | Transpose, move by the snap |
 | Piano Roll: Alt+click | Toggle 808 slide |
 | Piano Roll: Cmd+wheel on note | Velocity |
 | Playlist: click / drag / right-click | Place pattern / move or resize / delete |

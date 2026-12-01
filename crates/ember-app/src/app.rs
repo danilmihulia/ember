@@ -435,7 +435,8 @@ impl EmberApp {
                 i.consume_shortcut(&KeyboardShortcut::new(cmd, Key::N)),
                 i.consume_shortcut(&KeyboardShortcut::new(cmd, Key::E)),
                 !typing && i.consume_key(Modifiers::NONE, Key::R),
-                !typing && (i.consume_key(Modifiers::NONE, Key::Delete) || i.consume_key(Modifiers::NONE, Key::Backspace)),
+                // Delete only means "remove clip" when an audio clip is selected (the piano roll uses it for notes).
+                !typing && matches!(self.selection, Selection::Audio(_)) && (i.consume_key(Modifiers::NONE, Key::Delete) || i.consume_key(Modifiers::NONE, Key::Backspace)),
             )
         });
         // Views, as in other beat-making apps: F5 playlist, F6 rack, F7 piano roll, F8 pitch, F9 mixer.
@@ -711,6 +712,12 @@ impl EmberApp {
                 if let Some(c) = self.project.channels.iter().find(|c| c.name == "808") {
                     self.selection = Selection::Channel(c.id);
                     self.current_pattern = self.project.patterns.iter().find(|p| p.name == "808").map(|p| p.id).unwrap_or(self.current_pattern);
+                    // Show what a selection looks like.
+                    self.piano.sel_owner = (self.current_pattern, c.id);
+                    self.piano.selected = vec![1, 2, 3];
+                    // Show what a selection looks like.
+                    self.piano.sel_owner = (self.current_pattern, c.id);
+                    self.piano.selected = vec![1, 2, 3];
                 }
             }
             View::Playlist => {
