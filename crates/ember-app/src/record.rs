@@ -334,19 +334,36 @@ fn finish(app: &mut EmberApp, pass: Pass, sr: f64) {
         let row = app.project.audio_clips.iter().find(|c| c.mixer_track == mt).map(|c| c.track).unwrap_or_else(|| {
             (0..).find(|r| !app.project.audio_clips.iter().any(|c| c.track == *r) && !app.project.playlist.iter().any(|c| c.track == *r)).unwrap_or(0)
         });
-        // Older takes under this one are muted (latest take plays; pick others later).
+        // Takes over the same spot form a comping group; the newest plays,
+        // older ones are muted (pick parts of them in the playlist's take lanes).
         let end = start + len;
-        for c in app.project.audio_clips.iter_mut().filter(|c| c.track == row && c.start < end && start < c.start + c.len) {
+        let under: Vec<u32> = app.project.audio_clips.iter().filter(|c| c.track == row && c.start < end && start < c.start + c.len).map(|c| c.id).collect();
+        let mut group = app.project.audio_clips.iter().filter(|c| under.contains(&c.id)).map(|c| c.group).find(|g| *g != 0).unwrap_or(0);
+        if group == 0 {
+            group = app.project.alloc_id();
+        }
+        let mut lane = app.project.group_lanes(group);
+        for c in app.project.audio_clips.iter_mut().filter(|c| under.contains(&c.id)) {
             c.mute = true;
+            if c.group == 0 {
+                c.group = group;
+                c.lane = lane;
+                lane += 1;
+            }
         }
         let id = app.project.add_audio_clip(file, data, row, start, mt);
         if let Some(c) = app.project.audio_clip_mut(id) {
             c.offset = offset;
             c.len = len;
             c.name = format!("{tname} take {take_no}");
+            c.group = group;
+            c.lane = lane;
         }
         while app.project.playlist_rows <= row {
             app.project.playlist_rows += 1;
+        }
+        if lane > 0 {
+            app.playlist.expanded.insert(row);
         }
         last = Some(id);
     }

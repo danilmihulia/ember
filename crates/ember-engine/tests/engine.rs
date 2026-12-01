@@ -330,3 +330,40 @@ fn input_monitoring_goes_through_the_track() {
     e.render_io(&mut l, &mut r, &inp_l, &inp_r);
     assert!(l.iter().all(|x| x.abs() < 1e-6));
 }
+
+#[test]
+fn comping_picks_ranges_from_takes_with_short_fades() {
+    use std::sync::Arc;
+    let mut p = Project::empty();
+    p.bpm = 120.0; // 192 ticks/s
+    let take = |v: f32| Arc::new(ember_dsp::sample::SampleData::mono(48000.0, vec![v; 48000 * 2]));
+    let a = p.add_audio_clip("a.wav".into(), take(0.2), 0, 0, 1);
+    let b = p.add_audio_clip("b.wav".into(), take(0.6), 0, 0, 1);
+    for (id, lane) in [(a, 0), (b, 1)] {
+        let c = p.audio_clip_mut(id).unwrap();
+        c.group = 7;
+        c.lane = lane;
+    }
+    p.audio_clip_mut(a).unwrap().mute = true; // latest take (b) plays
+    assert_eq!(p.group_lanes(7), 2);
+    // Take A for the first second, B stays for the second.
+    p.comp_select(7, 0, 0, 192);
+    let r = render(&p, PlayMode::Song, 1, 0.0, 48000);
+    assert!((r.left[24000] - 0.2).abs() < 1e-3, "first half from take A: {}", r.left[24000]);
+    assert!((r.left[72000] - 0.6).abs() < 1e-3, "second half from take B: {}", r.left[72000]);
+    // Exactly one clip audible at any time; boundary has a short dip, no overlap/click.
+    let around: Vec<f32> = r.left[47000..49000].to_vec();
+    assert!(around.iter().all(|x| *x <= 0.6 + 1e-3), "no doubled level at the seam");
+    assert!(around.iter().any(|x| *x < 0.1), "short fade at the seam");
+    // Re-comping the same range back to B removes A there.
+    p.comp_select(7, 1, 0, 192);
+    let r = render(&p, PlayMode::Song, 1, 0.0, 48000);
+    assert!((r.left[24000] - 0.6).abs() < 1e-3);
+    // Splits keep the audio continuous: offsets line up.
+    let pieces: Vec<_> = p.audio_clips.iter().filter(|c| c.lane == 1).collect();
+    for c in &pieces {
+        assert!((c.offset - c.start as f64 / 192.0).abs() < 1e-9);
+    }
+    let r2 = Project::from_json(&p.to_json()).unwrap();
+    assert_eq!(r2.audio_clips.iter().filter(|c| c.group == 7).count(), p.audio_clips.len());
+}

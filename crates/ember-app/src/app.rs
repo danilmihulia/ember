@@ -100,6 +100,10 @@ impl EmberApp {
             shot: std::env::var_os("EMBER_SCREENSHOT").map(|d| (std::path::PathBuf::from(d), 0, 0)),
         };
         app.send(Command::SetMode(PlayMode::Song));
+        if app.shot.is_some() {
+            let rows: Vec<usize> = app.project.audio_clips.iter().filter(|c| c.group != 0).map(|c| c.track).collect();
+            app.playlist.expanded.extend(rows);
+        }
         app
     }
 

@@ -17,6 +17,7 @@ use crate::app::{EmberApp, Selection};
 use crate::theme;
 
 const ROW_H: f32 = 48.0;
+const LANE_H: f32 = 30.0;
 const HEADER_W: f32 = 70.0;
 const RULER_H: f32 = 18.0;
 const EDGE_PX: f32 = 7.0;
@@ -33,6 +34,8 @@ enum Drag {
     AudioTrimR { id: u32 },
     /// Dragging on the ruler: loop region from the anchor bar.
     Loop { anchor: u32 },
+    /// Comping: dragging over a take lane.
+    Comp { group: u32, lane: u32, row: usize, from: u32, to: u32 },
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -55,11 +58,13 @@ pub struct PlaylistState {
     peaks: HashMap<PathBuf, Arc<Vec<[f32; 2]>>>,
     /// Row and tick under the mouse last frame (drop target for files).
     hover: Option<(usize, u32)>,
+    /// Rows whose take lanes are shown.
+    pub expanded: std::collections::HashSet<usize>,
 }
 
 impl Default for PlaylistState {
     fn default() -> Self {
-        Self { bar_w: 60.0, drag: Drag::None, peaks: HashMap::new(), hover: None }
+        Self { bar_w: 60.0, drag: Drag::None, peaks: HashMap::new(), hover: None, expanded: Default::default() }
     }
 }
 
@@ -162,27 +167,22 @@ fn pick_and_import(app: &mut EmberApp) {
 
 /// Cut an audio clip in two at `tick` (song time).
 fn split(app: &mut EmberApp, id: u32, tick: u32) {
-    let tps = app.project.ticks_per_second();
-    let Some(c) = app.project.audio_clips.iter().find(|c| c.id == id).cloned() else { return };
-    if tick <= c.start || tick >= c.start + c.len {
-        return;
+    let before = app.project.clone();
+    if let Some(new_id) = app.project.split_audio_clip(id, tick) {
+        let after = std::mem::replace(&mut app.project, before);
+        app.checkpoint();
+        app.project = after;
+        app.selection = Selection::Audio(new_id);
+        app.touch();
     }
-    app.checkpoint();
-    let new_id = app.project.alloc_id();
-    let cut = tick - c.start;
-    let mut right = c.clone();
-    right.id = new_id;
-    right.start = tick;
-    right.len = c.len - cut;
-    right.offset = c.offset + cut as f64 / tps;
-    right.fade_in = 0.0;
-    if let Some(l) = app.project.audio_clip_mut(id) {
-        l.len = cut;
-        l.fade_out = 0.0;
+}
+
+/// Take lanes shown under a row (0 when collapsed or no takes).
+fn row_lanes(app: &EmberApp, row: usize) -> u32 {
+    if !app.playlist.expanded.contains(&row) {
+        return 0;
     }
-    app.project.audio_clips.push(right);
-    app.selection = Selection::Audio(new_id);
-    app.touch();
+    app.project.audio_clips.iter().filter(|c| c.track == row && c.group != 0).map(|c| c.lane + 1).max().unwrap_or(0)
 }
 
 pub fn show(app: &mut EmberApp, ui: &mut egui::Ui) {
@@ -196,14 +196,21 @@ pub fn show(app: &mut EmberApp, ui: &mut egui::Ui) {
         if ui.button("+ Audio").on_hover_text("Import WAV files (or drop them onto the playlist)").clicked() {
             pick_and_import(app);
         }
-        ui.label(RichText::new("Click: place pattern · drag: move · edges: resize/trim · double-click audio: split · right-click: delete · drag on ruler: loop (right-click: clear) · drop WAV files here").small().color(theme::TEXT_DIM));
+        ui.label(RichText::new("Click: place pattern · drag: move · edges: resize/trim · double-click audio: split · Takes: open lanes, drag over a take to use it · right-click: delete · drag on ruler: loop (right-click: clear) · drop WAV files here").small().color(theme::TEXT_DIM));
     });
     ui.separator();
 
     let song_bars = (app.project.song_len_ticks() / BAR_TICKS + 8).max(32);
     let rows = app.project.playlist_rows.max(1);
     let bar_w = app.playlist.bar_w;
-    let size = egui::vec2(HEADER_W + song_bars as f32 * bar_w, RULER_H + rows as f32 * ROW_H);
+    // Row layout: each row is ROW_H plus its open take lanes.
+    let lanes: Vec<u32> = (0..rows).map(|r| row_lanes(app, r)).collect();
+    let has_takes: Vec<bool> = (0..rows).map(|r| app.project.audio_clips.iter().any(|c| c.track == r && c.group != 0)).collect();
+    let mut row_off = vec![0.0f32; rows + 1];
+    for r in 0..rows {
+        row_off[r + 1] = row_off[r] + ROW_H + lanes[r] as f32 * LANE_H;
+    }
+    let size = egui::vec2(HEADER_W + song_bars as f32 * bar_w, RULER_H + row_off[rows]);
     let clips = app.project.playlist.clone();
     let audio = app.project.audio_clips.clone();
     let tps = app.project.ticks_per_second();
@@ -226,7 +233,16 @@ pub fn show(app: &mut EmberApp, ui: &mut egui::Ui) {
         let tick_x = |t: f64| gx + (t / BAR_TICKS as f64) as f32 * bar_w;
         let x_tick = |x: f32| ((x - gx) / bar_w * BAR_TICKS as f32).max(0.0) as f64;
         let to_bar = |x: f32| ((x - gx) / bar_w).floor().max(0.0) as i64;
-        let to_row = |y: f32| (((y - gy) / ROW_H).floor().max(0.0) as usize).min(rows - 1);
+        let to_row = |y: f32| {
+            let rel = y - gy;
+            (0..rows).rev().find(|r| row_off[*r] <= rel).unwrap_or(0)
+        };
+        // (row, lane) when the point is over a take lane.
+        let to_lane = |y: f32| -> Option<(usize, u32)> {
+            let r = to_row(y);
+            let rel = y - gy - row_off[r] - ROW_H;
+            (rel >= 0.0 && lanes[r] > 0).then(|| (r, ((rel / LANE_H) as u32).min(lanes[r] - 1)))
+        };
         let snap = |t: f64| -> u32 {
             if free_snap {
                 t.max(0.0) as u32
@@ -235,10 +251,17 @@ pub fn show(app: &mut EmberApp, ui: &mut egui::Ui) {
             }
         };
         let row_rect = |track: usize, start: u32, len: u32| {
-            Rect::from_min_max(Pos2::new(tick_x(start as f64), gy + track as f32 * ROW_H + 2.0), Pos2::new(tick_x((start + len) as f64), gy + (track + 1) as f32 * ROW_H - 2.0))
+            let top = gy + row_off[track.min(rows)];
+            Rect::from_min_max(Pos2::new(tick_x(start as f64), top + 2.0), Pos2::new(tick_x((start + len) as f64), top + ROW_H - 2.0))
         };
         let clip_rect = |c: &Clip| row_rect(c.track, c.start, c.len);
         let audio_rect = |c: &AudioClip| row_rect(c.track, c.start, c.len);
+        let lane_rect = |c: &AudioClip| {
+            let top = gy + row_off[c.track.min(rows)] + ROW_H + c.lane as f32 * LANE_H;
+            Rect::from_min_max(Pos2::new(tick_x(c.start as f64), top + 1.0), Pos2::new(tick_x((c.start + c.len) as f64), top + LANE_H - 1.0))
+        };
+        // Comp result on the main row: muted takes only show in their lanes.
+        let on_main = |c: &AudioClip| c.group == 0 || !c.mute;
 
         // Ruler + grid
         p.rect_filled(Rect::from_min_size(o, egui::vec2(size.x, RULER_H)), 0.0, theme::BG);
@@ -251,9 +274,19 @@ pub fn show(app: &mut EmberApp, ui: &mut egui::Ui) {
             }
         }
         for r in 0..rows {
-            let y = gy + r as f32 * ROW_H;
+            let y = gy + row_off[r];
             p.line_segment([Pos2::new(o.x, y), Pos2::new(rect.right(), y)], Stroke::new(1.0, theme::GRID));
-            p.text(Pos2::new(o.x + 6.0, y + ROW_H / 2.0), Align2::LEFT_CENTER, format!("Track {}", r + 1), FontId::proportional(11.0), theme::TEXT_DIM);
+            p.text(Pos2::new(o.x + 6.0, y + ROW_H / 2.0 - if has_takes[r] { 7.0 } else { 0.0 }), Align2::LEFT_CENTER, format!("Track {}", r + 1), FontId::proportional(11.0), theme::TEXT_DIM);
+            if has_takes[r] {
+                let open = lanes[r] > 0;
+                p.text(Pos2::new(o.x + 6.0, y + ROW_H / 2.0 + 8.0), Align2::LEFT_CENTER, if open { "Takes -" } else { "Takes +" }, FontId::proportional(10.0), AUDIO_COLOR);
+            }
+            for l in 0..lanes[r] {
+                let ly = y + ROW_H + l as f32 * LANE_H;
+                p.rect_filled(Rect::from_min_size(Pos2::new(o.x, ly), egui::vec2(size.x, LANE_H)), 0.0, theme::BG);
+                p.line_segment([Pos2::new(o.x, ly), Pos2::new(rect.right(), ly)], Stroke::new(1.0, theme::GRID));
+                p.text(Pos2::new(o.x + 14.0, ly + LANE_H / 2.0), Align2::LEFT_CENTER, format!("Take {}", l + 1), FontId::proportional(10.0), theme::TEXT_DIM);
+            }
         }
         // Pattern clips
         for (i, c) in clips.iter().enumerate() {
@@ -278,6 +311,9 @@ pub fn show(app: &mut EmberApp, ui: &mut egui::Ui) {
         }
         // Audio clips with waveform
         for (c, pk) in audio.iter().zip(&peaks) {
+            if !on_main(c) {
+                continue;
+            }
             let r = audio_rect(c);
             if !r.intersects(visible) {
                 continue;
@@ -323,6 +359,42 @@ pub fn show(app: &mut EmberApp, ui: &mut egui::Ui) {
             let label = format!("{} -> {}", c.name, if c.mixer_track == 0 { "Master".to_string() } else { format!("Tr {}", c.mixer_track) });
             p.text(r.left_top() + egui::vec2(4.0, 1.0), Align2::LEFT_TOP, label, FontId::proportional(10.0), col);
         }
+        // Take lanes: every take, the parts in use bright, the rest dim.
+        for (c, pk) in audio.iter().zip(&peaks) {
+            if c.group == 0 || lanes.get(c.track).copied().unwrap_or(0) == 0 {
+                continue;
+            }
+            let r = lane_rect(c);
+            if !r.intersects(visible) {
+                continue;
+            }
+            let col = if c.mute { theme::TEXT_DIM.gamma_multiply(0.6) } else { AUDIO_COLOR };
+            p.rect_filled(r, 2.0, Color32::from_rgba_unmultiplied(col.r() / 4, col.g() / 4, col.b() / 4, 230));
+            p.rect_stroke(r, 2.0, Stroke::new(1.0, col), StrokeKind::Inside);
+            if let (Some(pk), Some(d)) = (pk, &c.data) {
+                let mid = r.center().y;
+                let half = r.height() / 2.0 - 2.0;
+                let mut x = r.left().max(visible.left()).floor();
+                while x < r.right().min(visible.right()) {
+                    let t0 = ((x_tick(x) - c.start as f64) / tps).max(0.0);
+                    let t1 = ((x_tick(x + 1.0) - c.start as f64) / tps).max(0.0);
+                    let f0 = ((c.offset + t0) * d.sample_rate as f64) as usize / PEAK_BLOCK;
+                    let f1 = (((c.offset + t1) * d.sample_rate as f64) as usize / PEAK_BLOCK).max(f0 + 1);
+                    if f0 < pk.len() {
+                        let (lo, hi) = pk[f0..f1.min(pk.len())].iter().fold((0.0f32, 0.0f32), |a, b| (a.0.min(b[0]), a.1.max(b[1])));
+                        p.line_segment([Pos2::new(x + 0.5, mid - hi.min(1.0) * half), Pos2::new(x + 0.5, mid - lo.max(-1.0) * half + 0.5)], Stroke::new(1.0, col));
+                    }
+                    x += 1.0;
+                }
+            }
+        }
+        if let Drag::Comp { row, lane, from, to, .. } = app.playlist.drag {
+            let (a, b) = (from.min(to), from.max(to));
+            let top = gy + row_off[row] + ROW_H + lane as f32 * LANE_H;
+            let r = Rect::from_min_max(Pos2::new(tick_x(a as f64), top), Pos2::new(tick_x(b as f64), top + LANE_H));
+            p.rect_filled(r, 2.0, theme::ACCENT.gamma_multiply(0.3));
+            p.rect_stroke(r, 2.0, Stroke::new(1.5, theme::ACCENT), StrokeKind::Inside);
+        }
         // Loop region
         if let Some((ls, le)) = app.project.loop_region {
             let r = Rect::from_min_max(Pos2::new(tick_x(ls as f64), o.y), Pos2::new(tick_x(le as f64), gy));
@@ -342,7 +414,7 @@ pub fn show(app: &mut EmberApp, ui: &mut egui::Ui) {
         let pointer = resp.interact_pointer_pos().or(resp.hover_pos());
         app.playlist.hover = resp.hover_pos().or(ui.ctx().input(|i| i.pointer.hover_pos()).filter(|pt| rect.contains(*pt))).filter(|pt| pt.y >= gy && pt.x >= gx).map(|pt| (to_row(pt.y), snap(x_tick(pt.x))));
         let hit = |pt: Pos2| -> Option<Hit> {
-            if let Some(c) = audio.iter().rev().find(|c| audio_rect(c).contains(pt)) {
+            if let Some(c) = audio.iter().rev().find(|c| on_main(c) && audio_rect(c).contains(pt)) {
                 let r = audio_rect(c);
                 let part = if pt.x < r.left() + EDGE_PX && r.width() > EDGE_PX * 3.0 {
                     Part::Left
@@ -372,7 +444,15 @@ pub fn show(app: &mut EmberApp, ui: &mut egui::Ui) {
                 app.checkpoint();
                 app.playlist.drag = Drag::Loop { anchor: to_bar(pt.x) as u32 };
             }
-            if let Some(pt) = pointer.filter(|pt| pt.y >= gy) {
+            let lane_hit = pointer.filter(|pt| pt.y >= gy && pt.x >= gx).and_then(|pt| to_lane(pt.y).map(|l| (pt, l)));
+            if let Some((pt, (row, lane))) = lane_hit {
+                let t = snap(x_tick(pt.x));
+                let g = audio.iter().filter(|c| c.track == row && c.lane == lane && c.group != 0).min_by_key(|c| (c.start as i64 - t as i64).abs()).map(|c| c.group);
+                if let Some(group) = g {
+                    app.playlist.drag = Drag::Comp { group, lane, row, from: t, to: t };
+                }
+            }
+            if let Some(pt) = pointer.filter(|pt| pt.y >= gy && lane_hit.is_none()) {
                 match hit(pt) {
                     Some(Hit::Pattern(i, edge)) => {
                         app.checkpoint();
@@ -436,6 +516,9 @@ pub fn show(app: &mut EmberApp, ui: &mut egui::Ui) {
                             c.len = (ne - c.start).min(max_len);
                         }
                     }
+                    Drag::Comp { group, lane, row, from, .. } => {
+                        app.playlist.drag = Drag::Comp { group, lane, row, from, to: snap(t) };
+                    }
                     Drag::Loop { anchor } => {
                         let bar = ((pt.x - gx) / bar_w).round().max(0.0) as u32;
                         let (a, b) = if bar > anchor { (anchor, bar) } else { (bar, anchor + 1) };
@@ -443,16 +526,43 @@ pub fn show(app: &mut EmberApp, ui: &mut egui::Ui) {
                     }
                     Drag::None => {}
                 }
-                if d != Drag::None {
+                if d != Drag::None && !matches!(d, Drag::Comp { .. }) {
                     app.touch();
                 }
             }
         }
         if resp.drag_stopped() {
+            if let Drag::Comp { group, lane, from, to, .. } = app.playlist.drag {
+                if from != to {
+                    app.checkpoint();
+                    app.project.comp_select(group, lane, from.min(to), from.max(to));
+                    app.touch();
+                }
+            }
             app.playlist.drag = Drag::None;
         }
+        // Click on a take lane: use that take for the piece under the mouse.
         if resp.clicked() {
-            if let Some(pt) = pointer.filter(|pt| pt.y >= gy && pt.x >= gx) {
+            if let Some(pt) = pointer.filter(|pt| pt.x >= gx) {
+                if let Some((row, lane)) = to_lane(pt.y) {
+                    let t = x_tick(pt.x) as u32;
+                    if let Some(c) = audio.iter().find(|c| c.track == row && c.lane == lane && c.group != 0 && c.start <= t && t < c.start + c.len) {
+                        app.checkpoint();
+                        app.project.comp_select(c.group, lane, c.start, c.start + c.len);
+                        app.touch();
+                    }
+                }
+            }
+            // Header click on a row with takes: show / hide its lanes.
+            if let Some(pt) = pointer.filter(|pt| pt.x < gx && pt.y >= gy) {
+                let r = to_row(pt.y);
+                if has_takes[r] && !app.playlist.expanded.remove(&r) {
+                    app.playlist.expanded.insert(r);
+                }
+            }
+        }
+        if resp.clicked() {
+            if let Some(pt) = pointer.filter(|pt| pt.y >= gy && pt.x >= gx && to_lane(pt.y).is_none()) {
                 match hit(pt) {
                     Some(Hit::Audio(id, _)) => app.selection = Selection::Audio(id),
                     Some(Hit::Pattern(..)) => {}

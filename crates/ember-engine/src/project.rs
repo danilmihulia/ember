@@ -173,9 +173,18 @@ pub struct AudioClip {
     pub fade_in: f32,
     pub fade_out: f32,
     pub mute: bool,
+    /// Takes of one recording spot share a group (0 = not a take).
+    #[serde(default)]
+    pub group: u32,
+    /// Which take inside the group (comping lane).
+    #[serde(default)]
+    pub lane: u32,
     #[serde(skip)]
     pub data: Option<Arc<SampleData>>,
 }
+
+/// Fade length at comp boundaries (seconds): short enough to be inaudible, long enough to avoid clicks.
+pub const COMP_XFADE: f32 = 0.006;
 
 impl AudioClip {
     /// Source length in seconds (0 when not loaded).
@@ -352,9 +361,65 @@ impl Project {
             fade_in: 0.0,
             fade_out: 0.0,
             mute: false,
+            group: 0,
+            lane: 0,
             data: Some(data),
         });
         id
+    }
+
+    /// Cut an audio clip at `tick` (song time). Returns the id of the right half.
+    pub fn split_audio_clip(&mut self, id: u32, tick: u32) -> Option<u32> {
+        let tps = self.ticks_per_second();
+        let c = self.audio_clips.iter().find(|c| c.id == id)?.clone();
+        if tick <= c.start || tick >= c.start + c.len {
+            return None;
+        }
+        let new_id = self.alloc_id();
+        let cut = tick - c.start;
+        let mut right = c.clone();
+        right.id = new_id;
+        right.start = tick;
+        right.len = c.len - cut;
+        right.offset = c.offset + cut as f64 / tps;
+        right.fade_in = 0.0;
+        if let Some(l) = self.audio_clip_mut(id) {
+            l.len = cut;
+            l.fade_out = 0.0;
+        }
+        self.audio_clips.push(right);
+        Some(new_id)
+    }
+
+    /// Comping: take `[from, to)` of a take group from `lane`; every other
+    /// lane is silenced there. Clips are split at the edges and get short fades.
+    pub fn comp_select(&mut self, group: u32, lane: u32, from: u32, to: u32) {
+        if group == 0 || to <= from {
+            return;
+        }
+        for edge in [from, to] {
+            let ids: Vec<u32> = self.audio_clips.iter().filter(|c| c.group == group && c.start < edge && edge < c.start + c.len).map(|c| c.id).collect();
+            for id in ids {
+                self.split_audio_clip(id, edge);
+            }
+        }
+        for c in self.audio_clips.iter_mut().filter(|c| c.group == group) {
+            let (cs, ce) = (c.start, c.start + c.len);
+            if cs >= from && ce <= to {
+                c.mute = c.lane != lane;
+            }
+            if cs == from || cs == to {
+                c.fade_in = COMP_XFADE;
+            }
+            if ce == from || ce == to {
+                c.fade_out = COMP_XFADE;
+            }
+        }
+    }
+
+    /// Number of lanes (takes) in a group.
+    pub fn group_lanes(&self, group: u32) -> u32 {
+        self.audio_clips.iter().filter(|c| c.group == group && group != 0).map(|c| c.lane + 1).max().unwrap_or(0)
     }
 
     pub fn audio_clip_mut(&mut self, id: u32) -> Option<&mut AudioClip> {

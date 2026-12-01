@@ -19,7 +19,7 @@ fn main() {
     let data = Arc::new(ember_engine::wav::read_wav(&wav).unwrap());
     let row = p.playlist.iter().map(|c| c.track).max().unwrap_or(0) + 1;
     let a = p.add_audio_clip(wav.clone(), data.clone(), row, 2 * BAR_TICKS, 5);
-    let b = p.add_audio_clip(wav, data, row + 1, 6 * BAR_TICKS, 6);
+    let b = p.add_audio_clip(wav.clone(), data.clone(), row + 1, 6 * BAR_TICKS, 6);
     if let Some(c) = p.audio_clip_mut(a) {
         c.fade_in = 0.4;
         c.gain_db = -3.0;
@@ -29,7 +29,22 @@ fn main() {
         c.len /= 2;
         c.fade_out = 0.8;
     }
-    p.playlist_rows = p.playlist_rows.max(row + 3);
+    // Three "takes" of the bounce, comped: take 1, then take 3, then take 2.
+    let trow = row + 2;
+    let group = p.alloc_id();
+    let wav = dir.join("melody_bounce.wav");
+    for lane in 0..3u32 {
+        let id = p.add_audio_clip(wav.clone(), data.clone(), trow, 2 * BAR_TICKS, 7);
+        let c = p.audio_clip_mut(id).unwrap();
+        c.group = group;
+        c.lane = lane;
+        c.gain_db = -2.0 * lane as f32;
+        c.name = format!("Vox take {}", lane + 1);
+        c.mute = lane != 2;
+    }
+    p.comp_select(group, 0, 2 * BAR_TICKS, 3 * BAR_TICKS);
+    p.comp_select(group, 1, 4 * BAR_TICKS, 5 * BAR_TICKS);
+    p.playlist_rows = p.playlist_rows.max(trow + 2);
     p.loop_region = Some((2 * BAR_TICKS, 4 * BAR_TICKS));
     let out = dir.join("audio_demo.ember");
     p.save(&out).unwrap();
