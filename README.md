@@ -55,6 +55,7 @@ Saturator (Tape/Tube/Clip/Fold), Reverb, Delay (tempo-synced, ping-pong), Limite
 | Delete / Backspace | Remove the selected audio clip |
 | Cmd+D (audio clip selected) | Duplicate the clip right after itself |
 | Playlist: Alt+drag a clip | Drag a copy |
+| Mixer: right-click a strip | Rename, send to a bus, delete |
 | Piano Roll: click / drag / right-click | Add / move or resize / delete note |
 | Piano Roll: drag on empty grid, Shift+click | Box-select, add to selection |
 | Piano Roll: Cmd+A / C / X / V / D, Delete | Select all / copy / cut / paste / duplicate / delete |

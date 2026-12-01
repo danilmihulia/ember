@@ -354,6 +354,17 @@ pub struct MixerTrack {
     /// Hear the input through this track's effects while playing / recording.
     #[serde(default)]
     pub monitor: bool,
+    /// Post-fader sends to other tracks (e.g. a shared reverb bus).
+    #[serde(default)]
+    pub sends: Vec<MixSend>,
+}
+
+/// Part of a track's output (after its fader) fed into another track.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MixSend {
+    /// Target mixer track index (never 0: everything reaches the master anyway).
+    pub to: usize,
+    pub level_db: f32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -425,8 +436,121 @@ impl Project {
             input: InputSel::None,
             arm: false,
             monitor: false,
+            sends: vec![],
         });
         self.mixer.len() - 1
+    }
+
+    /// A bus track with a fully wet reverb, plus a send to it from `from`.
+    /// Returns the bus index.
+    pub fn add_reverb_bus(&mut self, from: Option<usize>) -> usize {
+        let bus = self.add_mixer_track("Reverb bus");
+        let id = self.alloc_id();
+        let params = EffectParams::Reverb(ember_dsp::effects::ReverbParams { mix: 1.0, ..Default::default() });
+        self.mixer[bus].effects.push(FxSlot { id, bypass: false, params });
+        if let Some(f) = from {
+            self.set_send(f, bus, -12.0);
+        }
+        bus
+    }
+
+    /// True if `from` may send to `to` (no feedback loops, not to the master).
+    pub fn can_send(&self, from: usize, to: usize) -> bool {
+        if from == 0 || to == 0 || from == to || to >= self.mixer.len() || from >= self.mixer.len() {
+            return false;
+        }
+        // Refuse if `to` already reaches `from` through other sends.
+        let mut stack = vec![to];
+        let mut seen = vec![false; self.mixer.len()];
+        while let Some(t) = stack.pop() {
+            if t == from {
+                return false;
+            }
+            if std::mem::replace(&mut seen[t], true) {
+                continue;
+            }
+            stack.extend(self.mixer[t].sends.iter().map(|s| s.to).filter(|&x| x < self.mixer.len()));
+        }
+        true
+    }
+
+    /// Add or change a send; returns false if it would make a loop.
+    pub fn set_send(&mut self, from: usize, to: usize, level_db: f32) -> bool {
+        if let Some(s) = self.mixer.get_mut(from).and_then(|t| t.sends.iter_mut().find(|s| s.to == to)) {
+            s.level_db = level_db;
+            return true;
+        }
+        if !self.can_send(from, to) {
+            return false;
+        }
+        self.mixer[from].sends.push(MixSend { to, level_db });
+        true
+    }
+
+    pub fn remove_send(&mut self, from: usize, to: usize) {
+        if let Some(t) = self.mixer.get_mut(from) {
+            t.sends.retain(|s| s.to != to);
+        }
+    }
+
+    /// Order to process insert tracks (1..) so every track runs before the
+    /// tracks it sends to. Master (0) is not included.
+    pub fn mixer_order(&self) -> Vec<usize> {
+        let n = self.mixer.len();
+        let mut incoming = vec![0usize; n];
+        for t in self.mixer.iter().skip(1) {
+            for s in &t.sends {
+                if s.to > 0 && s.to < n {
+                    incoming[s.to] += 1;
+                }
+            }
+        }
+        let mut order = Vec::with_capacity(n);
+        let mut done = vec![false; n];
+        while order.len() < n.saturating_sub(1) {
+            // Lowest-index track with no pending senders (or any left, if a loop slipped in).
+            let next = (1..n).find(|&i| !done[i] && incoming[i] == 0).or_else(|| (1..n).find(|&i| !done[i]));
+            let Some(i) = next else { break };
+            done[i] = true;
+            order.push(i);
+            for s in &self.mixer[i].sends {
+                if s.to > 0 && s.to < n && incoming[s.to] > 0 {
+                    incoming[s.to] -= 1;
+                }
+            }
+        }
+        order
+    }
+
+    /// Delete an insert track: its channels and clips go to the master,
+    /// later tracks shift down by one, sends / sidechains to it disappear.
+    pub fn remove_mixer_track(&mut self, ti: usize) {
+        if ti == 0 || ti >= self.mixer.len() {
+            return;
+        }
+        self.mixer.remove(ti);
+        let fix = |x: usize| if x == ti { 0 } else if x > ti { x - 1 } else { x };
+        for ch in self.channels.iter_mut() {
+            ch.mixer_track = fix(ch.mixer_track);
+        }
+        for c in self.audio_clips.iter_mut() {
+            c.mixer_track = fix(c.mixer_track);
+        }
+        for t in self.mixer.iter_mut() {
+            t.sends.retain(|s| s.to != ti);
+            for s in t.sends.iter_mut() {
+                s.to = fix(s.to);
+            }
+            for f in t.effects.iter_mut() {
+                if let EffectParams::Comp(c) = &mut f.params {
+                    c.sidechain = match c.sidechain {
+                        Some(x) if x == ti => None,
+                        Some(x) => Some(fix(x)),
+                        None => None,
+                    };
+                }
+            }
+        }
     }
 
     /// Place an audio file on the playlist at `start` ticks; length = the whole file.

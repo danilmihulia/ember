@@ -710,3 +710,62 @@ fn duplicated_audio_clip_plays_the_same_audio_later() {
     // 120 BPM: tick 576 = 3 s.
     assert!((r.left[3 * 48000 + 4000] - 0.5).abs() < 1e-3);
 }
+
+#[test]
+fn send_feeds_a_reverb_bus_even_on_an_earlier_track() {
+    let tail = |p: &Project| {
+        let pid = p.patterns[0].id;
+        let r = render(p, PlayMode::Pattern(pid), 1, 0.0, 48000);
+        // Rim hit at 0; the dry sound is gone after 0.4 s, the reverb is not.
+        r.left[19200..48000].iter().map(|x| x * x).sum::<f32>()
+    };
+    let mut p = Project::empty();
+    p.bpm = 120.0;
+    while p.mixer.len() < 4 {
+        p.add_mixer_track("t");
+    }
+    let rim = p.add_channel("Rim", Instrument::drum("rim"), 3);
+    let pid = p.patterns[0].id;
+    p.pattern_mut(pid).unwrap().toggle_step(rim, 0, 60);
+    let dry = tail(&p);
+    // Bus on track 1, fed from track 3: track 3 must be processed first.
+    let id = p.alloc_id();
+    p.mixer[1].effects.push(ember_engine::project::FxSlot {
+        id,
+        bypass: false,
+        params: ember_dsp::effects::EffectParams::Reverb(ember_dsp::effects::ReverbParams { mix: 1.0, ..Default::default() }),
+    });
+    assert!(p.set_send(3, 1, 0.0));
+    assert!(!p.can_send(1, 3), "a send back would make a loop");
+    assert!(!p.set_send(1, 3, 0.0));
+    let wet = tail(&p);
+    assert!(wet > dry * 100.0 + 1e-6, "reverb tail through the send: dry {dry} wet {wet}");
+    // Soloing the source keeps its reverb bus audible.
+    p.mixer[3].solo = true;
+    let solo = tail(&p);
+    assert!((solo - wet).abs() < wet * 0.01, "solo {solo} vs {wet}");
+    // Save / load keeps the send.
+    let q = Project::from_json(&p.to_json()).unwrap();
+    assert_eq!(q.mixer[3].sends.len(), 1);
+}
+
+#[test]
+fn removing_a_mixer_track_reroutes_everything() {
+    let mut p = Project::empty();
+    while p.mixer.len() < 5 {
+        p.add_mixer_track("t");
+    }
+    let a = p.add_channel("A", Instrument::drum("rim"), 2);
+    let b = p.add_channel("B", Instrument::drum("rim"), 4);
+    let n = p.mixer.len();
+    let bus = p.add_reverb_bus(Some(4));
+    assert_eq!(bus, n, "the bus is added at the end");
+    p.set_send(3, 2, -6.0);
+    p.remove_mixer_track(2);
+    let ch = |id| p.channels[p.channel_index(id).unwrap()].mixer_track;
+    assert_eq!(ch(a), 0, "channel of the removed track goes to the master");
+    assert_eq!(ch(b), 3, "later tracks shift down");
+    assert!(p.mixer[2].sends.is_empty(), "send to the removed track is gone");
+    assert_eq!(p.mixer[3].sends[0].to, bus - 1, "send to the bus follows it");
+    assert_eq!(p.mixer_order(), (1..bus).collect::<Vec<_>>());
+}

@@ -132,6 +132,9 @@ fn main() {
         p.add_channel("Melody chop", ember_engine::project::Instrument::Chop(ci), 0);
         p.resolve_samples();
     }
+    // Shared reverb bus fed by the vocal and the melody.
+    let bus = p.add_reverb_bus(Some(7));
+    p.set_send(5, bus, -14.0);
     let out = dir.join("audio_demo.ember");
     p.save(&out).unwrap();
     let check = render(&p, PlayMode::Song, 1, 0.0, 48000);

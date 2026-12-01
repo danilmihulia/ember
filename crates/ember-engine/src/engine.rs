@@ -188,6 +188,8 @@ pub struct Update {
     trash_chans: Vec<ChanRt>,
     trash_fx: Vec<FxRt>,
     trash_tracks: Vec<TrackRt>,
+    /// Track processing order (senders before their targets).
+    order: Vec<usize>,
 }
 
 impl Update {
@@ -212,6 +214,7 @@ impl Update {
             trash_chans: Vec::with_capacity(prev_chans + chans.len()),
             trash_fx: Vec::with_capacity(prev_fx + fx.len()),
             trash_tracks: Vec::with_capacity(prev_tracks + tracks.len()),
+            order: next.mixer_order(),
             project: Box::new(next),
             chans,
             fx,
@@ -266,6 +269,8 @@ pub struct Engine {
     chans_spare: Vec<ChanRt>,
     tracks: Vec<TrackRt>,
     tracks_spare: Vec<TrackRt>,
+    /// Insert-track processing order (from the last update).
+    order: Vec<usize>,
     /// Runtime objects that had to be allocated on the engine thread
     /// (should stay 0 when updates come through `Update::new`).
     rt_allocs: u64,
@@ -318,6 +323,7 @@ impl Engine {
             chans_spare: Vec::with_capacity(MAX_CHANNELS),
             tracks: Vec::with_capacity(MAX_TRACKS),
             tracks_spare: Vec::with_capacity(MAX_TRACKS),
+            order: Vec::new(),
             rt_allocs: 0,
             playing: false,
             mode,
@@ -445,6 +451,8 @@ impl Engine {
         self.tracks = next_t;
         self.tracks_spare = old_t;
         self.meters.resize(project.mixer.len(), TrackMeter::default());
+        // The old order goes back with the update (freed on the UI thread).
+        std::mem::swap(&mut self.order, &mut upd.order);
 
         // Keep the play mode valid.
         if let PlayMode::Pattern(id) = self.mode {
@@ -924,7 +932,11 @@ impl Engine {
         // 4. Insert tracks (1..): effects, fader, sum to master input.
         let bpm = self.project.bpm;
         let any_track_solo = self.project.mixer.iter().skip(1).any(|t| t.solo);
-        for ti in 1..self.tracks.len() {
+        for oi in 0..self.order.len() {
+            let ti = self.order[oi];
+            if ti == 0 || ti >= self.tracks.len() || ti >= self.project.mixer.len() {
+                continue;
+            }
             let mt = &self.project.mixer[ti];
             {
                 let t = &mut self.tracks[ti];
@@ -947,7 +959,9 @@ impl Engine {
                     fx.fx.process(&slot.params, &ctx, &mut t.out_l[..n], &mut t.out_r[..n]);
                 }
             }
-            let audible = !mt.mute && (!any_track_solo || mt.solo);
+            // A bus fed by a soloed track stays audible (solo keeps its reverb).
+            let fed_by_solo = || self.project.mixer.iter().any(|o| o.solo && o.sends.iter().any(|s| s.to == ti));
+            let audible = !mt.mute && (!any_track_solo || mt.solo || fed_by_solo());
             let g = if audible { db_to_gain(mt.volume_db) } else { 0.0 };
             let (pl, pr) = pan_gains(mt.pan);
             let target = (g * pl, g * pr);
@@ -964,6 +978,24 @@ impl Engine {
             }
             let gr = t.fx.iter().map(|f| f.fx.gain_reduction_db()).fold(0.0, f32::max);
             self.meters[ti] = TrackMeter { peak_l: peak(&t.out_l[..n]), peak_r: peak(&t.out_r[..n]), gain_reduction_db: gr };
+            // Post-fader sends into later-processed tracks.
+            for s in &mt.sends {
+                if s.to == 0 || s.to == ti || s.to >= self.tracks.len() {
+                    continue;
+                }
+                let g = db_to_gain(s.level_db);
+                let (src, dst) = if s.to > ti {
+                    let (a, b) = self.tracks.split_at_mut(s.to);
+                    (&a[ti], &mut b[0])
+                } else {
+                    let (a, b) = self.tracks.split_at_mut(ti);
+                    (&b[0], &mut a[s.to])
+                };
+                for i in 0..n {
+                    dst.in_l[i] += src.out_l[i] * g;
+                    dst.in_r[i] += src.out_r[i] * g;
+                }
+            }
         }
 
         // 5. Master.
