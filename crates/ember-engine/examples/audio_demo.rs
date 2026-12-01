@@ -112,6 +112,12 @@ fn main() {
         let w = ember_dsp::instruments::wave::presets().into_iter().find(|(n, _)| *n == "Wobble bass").unwrap().1;
         p.add_channel("Wave wobble", ember_engine::project::Instrument::Wave(Box::new(w)), 0);
     }
+    // Ember Glitch on the drum bus with the "Chopped" pattern.
+    {
+        let g = ember_dsp::effects::glitch::patterns().into_iter().find(|(n, _)| *n == "Chopped").unwrap().1;
+        let id = p.alloc_id();
+        p.mixer[1].effects.push(ember_engine::project::FxSlot { id, bypass: false, params: ember_dsp::effects::EffectParams::Glitch(g) });
+    }
     let out = dir.join("audio_demo.ember");
     p.save(&out).unwrap();
     let check = render(&p, PlayMode::Song, 1, 0.0, 48000);

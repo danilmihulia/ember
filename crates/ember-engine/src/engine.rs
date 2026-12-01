@@ -774,6 +774,8 @@ impl Engine {
 
         // Where this block starts in song time (for audio clips).
         let mut clip_window: Option<(f64, f64, f64)> = None;
+        // Transport position for tempo-locked effects (beats; None = stopped).
+        let mut fx_pos: Option<(f64, (f64, f64))> = None;
         // 1. Sequencer: gather events for this block.
         self.clicks = 0;
         if self.playing && self.count_in > 0.0 {
@@ -793,6 +795,8 @@ impl Engine {
             let a = self.pos;
             let b = a + block_ticks;
             let elapsed0 = self.elapsed;
+            let ppq = crate::project::PPQ as f64;
+            fx_pos = Some((a / ppq, (ls / ppq, le / ppq)));
             if self.mode == PlayMode::Song {
                 clip_window = Some((a, ls, le));
             }
@@ -921,7 +925,7 @@ impl Engine {
                     self.sc_l[..n].copy_from_slice(&self.tracks[s].in_l[..n]);
                     self.sc_r[..n].copy_from_slice(&self.tracks[s].in_r[..n]);
                 }
-                let ctx = FxContext { bpm, sidechain: sc.map(|_| (&self.sc_l[..n], &self.sc_r[..n])) };
+                let ctx = FxContext { bpm, sidechain: sc.map(|_| (&self.sc_l[..n], &self.sc_r[..n])), pos_beats: fx_pos.map(|f| f.0), loop_beats: fx_pos.map(|f| f.1) };
                 let t = &mut self.tracks[ti];
                 if let Some(fx) = t.fx.get_mut(fi) {
                     fx.fx.process(&slot.params, &ctx, &mut t.out_l[..n], &mut t.out_r[..n]);
@@ -951,7 +955,7 @@ impl Engine {
             let t = &mut self.tracks[0];
             out_l.copy_from_slice(&t.in_l[..n]);
             out_r.copy_from_slice(&t.in_r[..n]);
-            let ctx = FxContext { bpm, sidechain: None };
+            let ctx = FxContext { bpm, sidechain: None, pos_beats: fx_pos.map(|f| f.0), loop_beats: fx_pos.map(|f| f.1) };
             for (fi, slot) in mt.effects.iter().enumerate() {
                 if !slot.bypass {
                     if let Some(fx) = t.fx.get_mut(fi) {

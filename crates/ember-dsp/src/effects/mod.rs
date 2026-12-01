@@ -10,6 +10,7 @@ pub mod delay;
 pub mod ember_eq;
 pub mod eq;
 pub mod gate;
+pub mod glitch;
 pub mod limiter;
 pub mod ott;
 pub mod reverb;
@@ -26,6 +27,7 @@ pub use tune::{Scale, Tune, TuneParams};
 pub use clean::{Clean, CleanParams};
 pub use deess::{DeEss, DeEssParams};
 pub use gate::{Gate, GateParams};
+pub use glitch::{Glitch, GlitchParams};
 pub use ott::{Ott, OttParams};
 pub use ember_eq::{BandKind, EmberEq, EmberEqParams, EqBand, SpectrumTap};
 
@@ -43,6 +45,7 @@ pub enum EffectParams {
     Clean(CleanParams),
     Ott(OttParams),
     EmberEq(EmberEqParams),
+    Glitch(GlitchParams),
 }
 
 /// Stable discriminant, used to check whether runtime state can be reused.
@@ -60,10 +63,11 @@ pub enum EffectKind {
     Clean,
     Ott,
     EmberEq,
+    Glitch,
 }
 
 impl EffectKind {
-    pub const ALL: [EffectKind; 12] = [
+    pub const ALL: [EffectKind; 13] = [
         EffectKind::Tune,
         EffectKind::Clean,
         EffectKind::Gate,
@@ -75,6 +79,7 @@ impl EffectKind {
         EffectKind::Sat,
         EffectKind::Reverb,
         EffectKind::Delay,
+        EffectKind::Glitch,
         EffectKind::Limiter,
     ];
 
@@ -92,6 +97,7 @@ impl EffectKind {
             EffectKind::Clean => "Ember Clean",
             EffectKind::Ott => "Ember OTT",
             EffectKind::EmberEq => "Ember EQ",
+            EffectKind::Glitch => "Ember Glitch",
         }
     }
 
@@ -109,6 +115,7 @@ impl EffectKind {
             EffectKind::Clean => EffectParams::Clean(Default::default()),
             EffectKind::Ott => EffectParams::Ott(Default::default()),
             EffectKind::EmberEq => EffectParams::EmberEq(Default::default()),
+            EffectKind::Glitch => EffectParams::Glitch(Default::default()),
         }
     }
 }
@@ -128,6 +135,7 @@ impl EffectParams {
             EffectParams::Clean(_) => EffectKind::Clean,
             EffectParams::Ott(_) => EffectKind::Ott,
             EffectParams::EmberEq(_) => EffectKind::EmberEq,
+            EffectParams::Glitch(_) => EffectKind::Glitch,
         }
     }
 
@@ -144,6 +152,10 @@ impl EffectParams {
 pub struct FxContext<'a> {
     pub bpm: f32,
     pub sidechain: Option<(&'a [f32], &'a [f32])>,
+    /// Song position of the block's first sample in beats (None = transport stopped).
+    pub pos_beats: Option<f64>,
+    /// Loop (start, end) in beats, where the position wraps.
+    pub loop_beats: Option<(f64, f64)>,
 }
 
 pub enum EffectRt {
@@ -159,6 +171,7 @@ pub enum EffectRt {
     Clean(Box<Clean>),
     Ott(Ott),
     EmberEq(Box<EmberEq>),
+    Glitch(Box<Glitch>),
 }
 
 impl EffectRt {
@@ -177,6 +190,7 @@ impl EffectRt {
             EffectKind::Clean => EffectRt::Clean(Box::new(Clean::new(sr))),
             EffectKind::Ott => EffectRt::Ott(Ott::new(sr)),
             EffectKind::EmberEq => EffectRt::EmberEq(Box::new(EmberEq::new(sr))),
+            EffectKind::Glitch => EffectRt::Glitch(Box::new(Glitch::new(sr))),
         }
     }
 
@@ -194,6 +208,7 @@ impl EffectRt {
             EffectRt::Clean(_) => EffectKind::Clean,
             EffectRt::Ott(_) => EffectKind::Ott,
             EffectRt::EmberEq(_) => EffectKind::EmberEq,
+            EffectRt::Glitch(_) => EffectKind::Glitch,
         }
     }
 
@@ -241,6 +256,7 @@ impl EffectRt {
             (EffectRt::Clean(e), EffectParams::Clean(p)) => e.process(p, l, r),
             (EffectRt::Ott(e), EffectParams::Ott(p)) => e.process(p, l, r),
             (EffectRt::EmberEq(e), EffectParams::EmberEq(p)) => e.process(p, l, r),
+            (EffectRt::Glitch(e), EffectParams::Glitch(p)) => e.process(p, ctx.bpm, ctx.pos_beats, ctx.loop_beats, l, r),
             _ => {} // kind mismatch: engine rebuilds state on next sync
         }
     }

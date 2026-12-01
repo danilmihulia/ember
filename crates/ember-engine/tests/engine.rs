@@ -623,3 +623,37 @@ fn wave_synth_plays_in_a_pattern_with_tempo_synced_lfo() {
         }
     }
 }
+
+#[test]
+fn glitch_follows_the_song_grid_and_loops() {
+    use ember_dsp::effects::glitch::StepMode;
+    use ember_dsp::effects::{EffectKind, EffectParams};
+    use ember_dsp::instruments::synth::SynthParams;
+    use ember_engine::project::Note;
+    let mut p = Project::empty();
+    p.bpm = 120.0; // 1/16 = 0.125 s = 6000 samples
+    let t = p.add_mixer_track("Glitch");
+    let mut sp = SynthParams::default();
+    sp.amp_env.attack = 0.5;
+    sp.amp_env.sustain = 1.0;
+    let ch = p.add_channel("Pad", Instrument::Synth(sp), t);
+    let pid = p.patterns[0].id;
+    p.pattern_mut(pid).unwrap().notes.entry(ch).or_default().push(Note { start: 0, len: 384, key: 57, vel: 1.0, slide: false });
+    let fx = p.add_effect(t, EffectKind::Glitch);
+    let slot = p.mixer[t].effects.iter_mut().find(|f| f.id == fx).unwrap();
+    if let EffectParams::Glitch(g) = &mut slot.params {
+        for i in 4..8 {
+            g.steps[i].mode = StepMode::Mute;
+        }
+    }
+    let r = render(&p, PlayMode::Pattern(pid), 2, 0.0, 48000);
+    let rms = |a: usize, b: usize| (r.left[a..b].iter().map(|v| v * v).sum::<f32>() / (b - a) as f32).sqrt();
+    for lap in 0..2 {
+        let o = lap * 16 * 6000;
+        let open = rms(o + 1000, o + 23000);
+        let muted = rms(o + 4 * 6000 + 500, o + 8 * 6000 - 100);
+        let after = rms(o + 8 * 6000 + 1000, o + 12 * 6000);
+        assert!(open > 0.02 && after > 0.02, "lap {lap}: plays ({open}, {after})");
+        assert!(muted < open * 0.01, "lap {lap}: steps 5-8 muted ({muted} vs {open})");
+    }
+}

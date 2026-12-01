@@ -8,6 +8,7 @@
 
 mod app;
 mod eq_editor;
+mod glitch_editor;
 mod inspector;
 mod mixer;
 mod piano;

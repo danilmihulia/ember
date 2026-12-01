@@ -538,6 +538,7 @@ fn effect_ui(ui: &mut egui::Ui, idx: usize, p: &mut EffectParams, tracks: &[Stri
     let mut c = false;
     ui.push_id(idx, |ui| match p {
         EffectParams::EmberEq(e) => c = crate::eq_editor::show(ui, e, spectrum, sr),
+        EffectParams::Glitch(e) => c = crate::glitch_editor::show(ui, e),
         EffectParams::Eq(e) => c = eq_ui(ui, e),
         EffectParams::Comp(e) => c = comp_ui(ui, e, tracks, this_track),
         EffectParams::Sat(e) => c = sat_ui(ui, e),

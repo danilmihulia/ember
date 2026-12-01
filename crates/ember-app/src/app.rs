@@ -517,7 +517,7 @@ fn name_is_settings(idx: usize, views: &[(View, &str)]) -> bool {
 impl EmberApp {
     fn screenshot_tick(&mut self, ctx: &egui::Context) {
         let Some((dir, idx, frames)) = self.shot.clone() else { return };
-        let views = [(View::Rack, "rack"), (View::Piano, "piano"), (View::Playlist, "playlist"), (View::Mixer, "mixer"), (View::Mixer, "master"), (View::Pitch, "pitch"), (View::Rack, "wave"), (View::Rack, "settings")];
+        let views = [(View::Rack, "rack"), (View::Piano, "piano"), (View::Playlist, "playlist"), (View::Mixer, "mixer"), (View::Mixer, "master"), (View::Pitch, "pitch"), (View::Rack, "wave"), (View::Mixer, "glitch"), (View::Rack, "settings")];
         if name_is_settings(idx, &views) && frames == 0 {
             self.open_settings();
         }
@@ -553,6 +553,12 @@ impl EmberApp {
                 }
             }
             View::Mixer if name == "master" => self.selection = Selection::Track(0),
+            View::Mixer if name == "glitch" => {
+                use ember_dsp::effects::EffectKind;
+                if let Some(t) = self.project.mixer.iter().position(|t| t.effects.iter().any(|f| f.params.kind() == EffectKind::Glitch)) {
+                    self.selection = Selection::Track(t);
+                }
+            }
             View::Mixer => {
                 use ember_dsp::effects::EffectKind;
                 let first_eq = self.project.mixer.iter().position(|t| t.effects.first().is_some_and(|f| f.params.kind() == EffectKind::EmberEq));
