@@ -28,6 +28,15 @@ pub enum Selection {
     Audio(u32),
 }
 
+/// An action that would throw away unsaved changes: asked about first.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Pending {
+    New,
+    Open,
+    Demo,
+    Quit,
+}
+
 pub struct EmberApp {
     pub project: Project,
     pub audio: Option<AudioHandle>,
@@ -60,6 +69,10 @@ pub struct EmberApp {
     preview_offs: Vec<(std::time::Instant, u32, u8)>,
     /// Dev tool: EMBER_SCREENSHOT=<dir> captures every view to PPM and quits.
     shot: Option<(std::path::PathBuf, usize, u32)>,
+    /// "Save changes?" dialog waiting for an answer.
+    pending: Option<Pending>,
+    allow_close: bool,
+    last_autosave: std::time::Instant,
 }
 
 impl EmberApp {
@@ -106,6 +119,9 @@ impl EmberApp {
             last_edit: (0, std::time::Instant::now()),
             preview_offs: vec![],
             shot: std::env::var_os("EMBER_SCREENSHOT").map(|d| (std::path::PathBuf::from(d), 0, 0)),
+            pending: None,
+            allow_close: false,
+            last_autosave: std::time::Instant::now(),
         };
         app.send(Command::SetMode(PlayMode::Song));
         if app.shot.is_some() {
@@ -244,6 +260,104 @@ impl EmberApp {
         self.selection = self.project.channels.first().map(|c| Selection::Channel(c.id)).unwrap_or(Selection::Track(0));
     }
 
+    /// Run `a` now, or first ask to save when there are unsaved changes.
+    pub fn request(&mut self, a: Pending) {
+        if self.modified && self.shot.is_none() {
+            self.pending = Some(a);
+        } else {
+            self.run_pending(a, &None);
+        }
+    }
+
+    fn run_pending(&mut self, a: Pending, ctx: &Option<egui::Context>) {
+        match a {
+            Pending::New => self.new_project(),
+            Pending::Open => self.open(),
+            Pending::Demo => self.replace_project(ember_engine::demo::trap_demo(), None),
+            Pending::Quit => {
+                self.allow_close = true;
+                if let Some(c) = ctx {
+                    c.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+        }
+    }
+
+    fn save_changes_dialog(&mut self, ctx: &egui::Context) {
+        // Closing the window with unsaved work: stop and ask.
+        if ctx.input(|i| i.viewport().close_requested()) && self.modified && !self.allow_close && self.shot.is_none() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.pending = Some(Pending::Quit);
+        }
+        let Some(a) = self.pending else { return };
+        let mut answer: Option<u8> = None;
+        egui::Modal::new(egui::Id::unique("save_changes")).show(ctx, |ui| {
+            ui.set_width(340.0);
+            ui.label(RichText::new("Save changes?").strong().size(16.0));
+            ui.label(format!("\"{}\" has changes that are not saved yet.", self.project.name));
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button(RichText::new("Save").strong()).clicked() {
+                    answer = Some(0);
+                }
+                if ui.button("Don't save").clicked() {
+                    answer = Some(1);
+                }
+                if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                    answer = Some(2);
+                }
+            });
+        });
+        match answer {
+            Some(0) => {
+                self.save(false);
+                self.pending = None;
+                if !self.modified {
+                    self.run_pending(a, &Some(ctx.clone()));
+                }
+            }
+            Some(1) => {
+                self.pending = None;
+                self.modified = false;
+                self.run_pending(a, &Some(ctx.clone()));
+            }
+            Some(_) => self.pending = None,
+            None => {}
+        }
+    }
+
+    /// Every 2 minutes with unsaved changes: a safety copy in the settings folder
+    /// (never over the user's own file).
+    fn autosave(&mut self) {
+        if !self.modified || self.shot.is_some() || self.last_autosave.elapsed().as_secs() < 120 {
+            return;
+        }
+        self.last_autosave = std::time::Instant::now();
+        let Some(dir) = crate::settings::config_dir().map(|d| d.join("autosave")) else { return };
+        let _ = std::fs::create_dir_all(&dir);
+        let stem = self.path.as_ref().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| self.project.name.clone());
+        let safe: String = stem.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' || c == ' ' { c } else { '_' }).collect();
+        match self.project.save(&dir.join(format!("{safe} (autosave).ember"))) {
+            Ok(()) => {}
+            Err(e) => self.status = format!("Autosave failed: {e}"),
+        }
+    }
+
+    fn recover_autosave(&mut self) {
+        let Some(dir) = crate::settings::config_dir().map(|d| d.join("autosave")) else { return };
+        if let Some(p) = rfd::FileDialog::new().add_filter("Ember project", &["ember"]).set_directory(&dir).pick_file() {
+            match Project::load(&p) {
+                Ok(proj) => {
+                    // Opened as a new, unsaved project so Save asks where to put it.
+                    self.replace_project(proj, None);
+                    self.modified = true;
+                    self.status = "Recovered from autosave — save it to keep it".into();
+                }
+                Err(e) => self.status = format!("Could not open autosave: {e}"),
+            }
+        }
+    }
+
     fn new_project(&mut self) {
         self.replace_project(Project::empty(), None);
         self.status = "New project".into();
@@ -303,6 +417,9 @@ impl EmberApp {
     fn shortcuts(&mut self, ctx: &egui::Context) {
         let cmd = Modifiers::COMMAND;
         let typing = ctx.egui_wants_keyboard_input();
+        if self.pending.is_some() {
+            return;
+        }
         let (play, undo, redo, save, open) = ctx.input_mut(|i| {
             (
                 !typing && i.consume_key(Modifiers::NONE, Key::Space),
@@ -312,6 +429,50 @@ impl EmberApp {
                 i.consume_shortcut(&KeyboardShortcut::new(cmd, Key::O)),
             )
         });
+        let (save_as, new, export, rec, del) = ctx.input_mut(|i| {
+            (
+                i.consume_shortcut(&KeyboardShortcut::new(cmd | Modifiers::SHIFT, Key::S)),
+                i.consume_shortcut(&KeyboardShortcut::new(cmd, Key::N)),
+                i.consume_shortcut(&KeyboardShortcut::new(cmd, Key::E)),
+                !typing && i.consume_key(Modifiers::NONE, Key::R),
+                !typing && (i.consume_key(Modifiers::NONE, Key::Delete) || i.consume_key(Modifiers::NONE, Key::Backspace)),
+            )
+        });
+        // Views, as in other beat-making apps: F5 playlist, F6 rack, F7 piano roll, F8 pitch, F9 mixer.
+        let view = ctx.input_mut(|i| {
+            [(Key::F5, View::Playlist), (Key::F6, View::Rack), (Key::F7, View::Piano), (Key::F8, View::Pitch), (Key::F9, View::Mixer)]
+                .into_iter()
+                .find(|(k, _)| i.consume_key(Modifiers::NONE, *k))
+                .map(|(_, v)| v)
+        });
+        if let Some(v) = view {
+            self.view = v;
+        }
+        if save_as {
+            self.save(true);
+        }
+        if new {
+            self.request(Pending::New);
+        }
+        if export {
+            self.export();
+        }
+        if rec {
+            let playing = self.is_playing();
+            self.midi.armed = !self.midi.armed;
+            if self.midi.armed && !playing {
+                crate::record::start_recording_transport(self);
+            }
+        }
+        if del {
+            if let Selection::Audio(id) = self.selection {
+                self.checkpoint();
+                self.project.audio_clips.retain(|c| c.id != id);
+                self.selection = Selection::Track(0);
+                self.touch();
+                self.status = "Clip removed (Cmd+Z to undo)".into();
+            }
+        }
         if play {
             self.toggle_play();
         }
@@ -325,7 +486,7 @@ impl EmberApp {
             self.save(false);
         }
         if open {
-            self.open();
+            self.request(Pending::Open);
         }
     }
 
@@ -334,24 +495,24 @@ impl EmberApp {
             ui.label(RichText::new("EMBER").strong().color(theme::ACCENT));
             ui.separator();
             ui.menu_button("File", |ui| {
-                if ui.button("New").clicked() {
-                    self.new_project();
+                if ui.button("New  Cmd+N").clicked() {
+                    self.request(Pending::New);
                     ui.close();
                 }
                 if ui.button("Open…  Cmd+O").clicked() {
-                    self.open();
+                    self.request(Pending::Open);
                     ui.close();
                 }
                 if ui.button("Save  Cmd+S").clicked() {
                     self.save(false);
                     ui.close();
                 }
-                if ui.button("Save As…").clicked() {
+                if ui.button("Save As…  Cmd+Shift+S").clicked() {
                     self.save(true);
                     ui.close();
                 }
                 ui.separator();
-                if ui.button("Export WAV…").clicked() {
+                if ui.button("Export WAV…  Cmd+E").clicked() {
                     self.export();
                     ui.close();
                 }
@@ -360,7 +521,11 @@ impl EmberApp {
                     ui.close();
                 }
                 if ui.button("Load demo beat").clicked() {
-                    self.replace_project(ember_engine::demo::trap_demo(), None);
+                    self.request(Pending::Demo);
+                    ui.close();
+                }
+                if ui.button("Recover autosave…").on_hover_text("Ember keeps a safety copy of unsaved work every 2 minutes").clicked() {
+                    self.recover_autosave();
                     ui.close();
                 }
             });
@@ -517,7 +682,7 @@ fn name_is_settings(idx: usize, views: &[(View, &str)]) -> bool {
 impl EmberApp {
     fn screenshot_tick(&mut self, ctx: &egui::Context) {
         let Some((dir, idx, frames)) = self.shot.clone() else { return };
-        let views = [(View::Rack, "rack"), (View::Piano, "piano"), (View::Playlist, "playlist"), (View::Mixer, "mixer"), (View::Mixer, "master"), (View::Pitch, "pitch"), (View::Rack, "wave"), (View::Rack, "chop"), (View::Mixer, "glitch"), (View::Mixer, "lofi"), (View::Rack, "settings")];
+        let views = [(View::Rack, "rack"), (View::Piano, "piano"), (View::Playlist, "playlist"), (View::Mixer, "mixer"), (View::Mixer, "master"), (View::Pitch, "pitch"), (View::Rack, "wave"), (View::Rack, "chop"), (View::Mixer, "glitch"), (View::Mixer, "lofi"), (View::Rack, "save"), (View::Rack, "settings")];
         if name_is_settings(idx, &views) && frames == 0 {
             self.open_settings();
         }
@@ -530,6 +695,7 @@ impl EmberApp {
         }
         let (view, name) = views[idx];
         self.view = view;
+        self.pending = if name == "save" { Some(Pending::New) } else { None };
         if name == "chop" {
             if let Some(c) = self.project.channels.iter().find(|c| matches!(c.instrument, ember_engine::project::Instrument::Chop(_))) {
                 self.selection = Selection::Channel(c.id);
@@ -621,6 +787,8 @@ impl eframe::App for EmberApp {
         crate::playlist::handle_drops(self, &ctx);
         crate::pitch::tick(self);
         crate::settings::window(self, &ctx);
+        self.save_changes_dialog(&ctx);
+        self.autosave();
 
         egui::Panel::top("transport").show(ui, |ui| {
             ui.add_space(4.0);

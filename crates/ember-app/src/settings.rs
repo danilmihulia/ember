@@ -11,7 +11,7 @@ use crate::theme;
 const BUFFERS: [u32; 7] = [32, 64, 128, 256, 512, 1024, 2048];
 
 /// Per-OS config directory without extra dependencies.
-fn config_dir() -> Option<PathBuf> {
+pub fn config_dir() -> Option<PathBuf> {
     if cfg!(target_os = "macos") {
         std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Application Support/Ember"))
     } else if cfg!(target_os = "windows") {

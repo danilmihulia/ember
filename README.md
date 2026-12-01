@@ -48,13 +48,27 @@ Saturator (Tape/Tube/Clip/Fold), Reverb, Delay (tempo-synced, ping-pong), Limite
 |---|---|
 | Space | Play / Stop |
 | Cmd+Z / Cmd+Shift+Z | Undo / Redo |
-| Cmd+S / Cmd+O | Save / Open |
+| Cmd+S / Cmd+Shift+S / Cmd+O / Cmd+N | Save / Save as / Open / New |
+| Cmd+E | Export WAV |
+| R | Record (MIDI overdub; arm a mixer track for audio) |
+| F5 / F6 / F7 / F8 / F9 | Playlist / Channel Rack / Piano Roll / Pitch / Mixer |
+| Delete / Backspace | Remove the selected audio clip |
 | Piano Roll: click / drag / right-click | Add / move or resize / delete note |
 | Piano Roll: Alt+click | Toggle 808 slide |
 | Piano Roll: Cmd+wheel on note | Velocity |
 | Playlist: click / drag / right-click | Place pattern / move or resize / delete |
 
 On Windows/Linux, Cmd = Ctrl.
+
+Unsaved work is never thrown away silently: New / Open / closing the window ask
+"Save changes?", and every 2 minutes a safety copy goes to the settings folder
+(File → Recover autosave…).
+
+## Builds
+
+Every push is built and tested on macOS, Windows and Linux by GitHub Actions
+(`.github/workflows/ci.yml`); the binaries are attached to each run. Tagging
+`v*` publishes them as a GitHub release.
 
 ## Architecture
 

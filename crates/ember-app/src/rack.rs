@@ -95,7 +95,7 @@ pub fn show(app: &mut EmberApp, ui: &mut egui::Ui) {
                     app.touch();
                 }
                 let mut track = ch.mixer_track;
-                let r = ui.add(egui::DragValue::new(&mut track).range(0..=app.project.mixer.len() - 1).prefix("Tr ").speed(0.05)).on_hover_text("Mixer track");
+                let r = ui.add(egui::DragValue::new(&mut track).range(0..=app.project.mixer.len() - 1).custom_formatter(|v, _| if v < 0.5 { "Mst".to_string() } else { format!("Tr {}", v as usize) }).custom_parser(|t| { let t = t.trim().trim_start_matches("Tr").trim(); if t.eq_ignore_ascii_case("mst") || t.eq_ignore_ascii_case("m") { Some(0.0) } else { t.parse().ok() } }).speed(0.05)).on_hover_text("Mixer track (drag up/down; Mst = master)");
                 if r.drag_started() {
                     app.checkpoint();
                 }
