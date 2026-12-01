@@ -37,6 +37,20 @@ pub enum Command {
     Panic,
     /// Short 440 Hz beep at -12 dBFS to check the output.
     TestTone,
+    /// Play after N bars of clicks.
+    PlayCountIn(u32),
+    Metronome(bool),
+    /// Song keeps running past its end (recording).
+    Recording(bool),
+}
+
+/// A block of recorded input handed to the UI: `frames` stereo frames follow
+/// in the frame ring. `tick` = song position of the first frame, already
+/// corrected for input + output latency (may be fractional or negative).
+#[derive(Clone, Copy, Debug)]
+pub struct RecChunk {
+    pub tick: f64,
+    pub frames: u32,
 }
 
 /// User's audio device choice. `None` = system default. Persisted by the app.
@@ -49,6 +63,8 @@ pub struct AudioConfig {
     pub buffer_size: Option<u32>,
     /// MIDI input ports the user switched off (by name). All others are used.
     pub midi_disabled: Vec<String>,
+    /// Extra recording offset in ms (positive = move recordings earlier).
+    pub rec_offset_ms: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -133,6 +149,19 @@ pub struct Shared {
     pub device_lost: AtomicBool,
     /// Channel id that MIDI keyboards play (`u32::MAX` = none).
     pub midi_target: AtomicU32,
+    /// UI wants input captured while the transport runs.
+    pub rec_audio: AtomicBool,
+    /// Extra manual offset, microseconds (from `AudioConfig::rec_offset_ms`).
+    pub rec_offset_us: AtomicU64,
+    pub in_latency_us: AtomicU64,
+    pub out_latency_us: AtomicU64,
+    /// Input frames waiting in the ring when the output pulled them (latency part).
+    pub in_fill_frames: AtomicU64,
+    /// Recorded frames lost because the UI did not drain in time.
+    pub rec_dropped: AtomicU64,
+    /// Peak of the live input [l, r] since last read.
+    pub input_peak: [AtomicF32; 2],
+    pub input_running: AtomicBool,
 }
 
 impl Shared {
@@ -146,6 +175,14 @@ impl Shared {
             stream_errors: AtomicU64::new(0),
             device_lost: AtomicBool::new(false),
             midi_target: AtomicU32::new(u32::MAX),
+            rec_audio: AtomicBool::new(false),
+            rec_offset_us: AtomicU64::new(0),
+            in_latency_us: AtomicU64::new(0),
+            out_latency_us: AtomicU64::new(0),
+            in_fill_frames: AtomicU64::new(0),
+            rec_dropped: AtomicU64::new(0),
+            input_peak: Default::default(),
+            input_running: AtomicBool::new(false),
         }
     }
 
@@ -160,6 +197,12 @@ impl Shared {
 
 pub struct AudioHandle {
     _stream: cpal::Stream,
+    _input: Option<cpal::Stream>,
+    rec_frames: rtrb::Consumer<f32>,
+    rec_chunks: rtrb::Consumer<RecChunk>,
+    /// Input device in use, or why there is none.
+    pub input_name: Option<String>,
+    pub input_error: Option<String>,
     tx: rtrb::Producer<Command>,
     garbage: rtrb::Consumer<Box<Update>>,
     shared: Arc<Shared>,
@@ -215,8 +258,24 @@ impl AudioHandle {
             let (mtx, mrx) = rtrb::RingBuffer::<MidiMsg>::new(MIDI_QUEUE);
             let (ptx, prx) = rtrb::RingBuffer::<Played>::new(MIDI_QUEUE);
             let shared = Arc::new(Shared::new());
+            let offset = (cfg.rec_offset_ms.max(-500.0) * 1000.0) as i64;
+            shared.rec_offset_us.store(offset as u64, Ordering::Relaxed);
             let engine = Engine::new(project.clone(), sample_rate as f32);
-            let io = Io { rx, garbage: gtx, midi: mrx, played: ptx, shared: shared.clone() };
+            let ring = (sample_rate as usize).max(8192); // 0.5 s stereo
+            let (in_tx, in_rx) = rtrb::RingBuffer::<f32>::new(ring);
+            let (rf_tx, rf_rx) = rtrb::RingBuffer::<f32>::new(sample_rate as usize * 2 * 4); // 4 s
+            let (rc_tx, rc_rx) = rtrb::RingBuffer::<RecChunk>::new(4096);
+            // The input (and the OS microphone permission prompt) only when a track uses it.
+            let wants_input = project.mixer.iter().any(|t| t.input != crate::project::InputSel::None);
+            let (input, input_name, input_error) = if !wants_input {
+                (None, None, None)
+            } else {
+                match open_input(&host, cfg, sample_rate, buffer, in_tx, shared.clone()) {
+                    Ok((st, name)) => (Some(st), Some(name), None),
+                    Err(e) => (None, None, Some(e)),
+                }
+            };
+            let io = Io { rx, garbage: gtx, midi: mrx, played: ptx, shared: shared.clone(), input: in_rx, rec_frames: rf_tx, rec_chunks: rc_tx };
             let built = match format {
                 SampleFormat::F32 => build::<f32>(&device, &config, engine, io),
                 SampleFormat::I16 => build::<i16>(&device, &config, engine, io),
@@ -231,7 +290,7 @@ impl AudioHandle {
                         BufferSize::Fixed(n) => Some(n),
                         BufferSize::Default => None,
                     };
-                    return Ok(Self { _stream: stream, tx, garbage: grx, shared, midi_tx: Some(mtx), played: prx, sent: project, sample_rate, buffer_size, device_name, fell_back });
+                    return Ok(Self { _stream: stream, _input: input, rec_frames: rf_rx, rec_chunks: rc_rx, input_name, input_error, tx, garbage: grx, shared, midi_tx: Some(mtx), played: prx, sent: project, sample_rate, buffer_size, device_name, fell_back });
                 }
                 Err(e) => last_err = e,
             }
@@ -268,11 +327,36 @@ impl AudioHandle {
         self.midi_tx.take()
     }
 
+    /// Recorded input since the last call: chunk headers and their stereo frames
+    /// (interleaved) appended to `frames`.
+    pub fn poll_recorded(&mut self, chunks: &mut Vec<RecChunk>, frames: &mut Vec<f32>) {
+        while let Ok(c) = self.rec_chunks.pop() {
+            let want = c.frames as usize * 2;
+            let mut got = 0;
+            while got < want {
+                match self.rec_frames.pop() {
+                    Ok(v) => {
+                        frames.push(v);
+                        got += 1;
+                    }
+                    Err(_) => break,
+                }
+            }
+            chunks.push(RecChunk { tick: c.tick, frames: (got / 2) as u32 });
+            frames.truncate(frames.len() - (got % 2));
+        }
+    }
+
     /// Notes played from MIDI since the last call (for recording / display).
     pub fn poll_played(&mut self, out: &mut Vec<Played>) {
         while let Ok(p) = self.played.pop() {
             out.push(p);
         }
+    }
+
+    /// True when the audio input stream is open.
+    pub fn has_input(&self) -> bool {
+        self._input.is_some()
     }
 
     pub fn shared(&self) -> &Shared {
@@ -292,6 +376,78 @@ struct Io {
     midi: rtrb::Consumer<MidiMsg>,
     played: rtrb::Producer<Played>,
     shared: Arc<Shared>,
+    input: rtrb::Consumer<f32>,
+    rec_frames: rtrb::Producer<f32>,
+    rec_chunks: rtrb::Producer<RecChunk>,
+}
+
+/// Open the input device at the output's sample rate. Captured audio goes into
+/// `tx` as interleaved stereo (mono devices are duplicated).
+fn open_input(host: &cpal::Host, cfg: &AudioConfig, rate: u32, buffer: BufferSize, tx: rtrb::Producer<f32>, shared: Arc<Shared>) -> Result<(cpal::Stream, String), String> {
+    let wanted = cfg.input_device.as_deref().and_then(|id| find_device(host, id, true));
+    let device = match wanted {
+        Some(d) => d,
+        None => host.default_input_device().ok_or("no audio input device")?,
+    };
+    let name = device.description().map(|d| d.name().to_string()).unwrap_or_else(|_| "input".into());
+    let ranges: Vec<cpal::SupportedStreamConfigRange> = device.supported_input_configs().map_err(|e| e.to_string())?.collect();
+    let pick = ranges
+        .iter()
+        .filter(|r| r.min_sample_rate() <= rate && rate <= r.max_sample_rate())
+        .max_by_key(|r| (r.sample_format() == SampleFormat::F32, r.channels().min(2)))
+        .ok_or_else(|| format!("{name} cannot run at {rate} Hz (the output's rate) — pick the same rate or another input"))?;
+    let format = pick.sample_format();
+    // Same buffer as the output when the device allows it (low monitoring latency).
+    let buffer_size = match (buffer, pick.buffer_size()) {
+        (BufferSize::Fixed(n), SupportedBufferSize::Range { min, max }) if *min <= n && n <= *max => BufferSize::Fixed(n),
+        _ => BufferSize::Default,
+    };
+    let config = StreamConfig { buffer_size, ..pick.with_sample_rate(rate).into() };
+    let st = match format {
+        SampleFormat::F32 => build_input::<f32>(&device, &config, tx, shared.clone()),
+        SampleFormat::I16 => build_input::<i16>(&device, &config, tx, shared.clone()),
+        SampleFormat::I32 => build_input::<i32>(&device, &config, tx, shared.clone()),
+        SampleFormat::F64 => build_input::<f64>(&device, &config, tx, shared.clone()),
+        other => return Err(format!("unsupported input format {other}")),
+    }?;
+    st.play().map_err(|e| e.to_string())?;
+    shared.input_running.store(true, Ordering::Relaxed);
+    Ok((st, name))
+}
+
+fn build_input<T>(device: &cpal::Device, config: &StreamConfig, mut tx: rtrb::Producer<f32>, shared: Arc<Shared>) -> Result<cpal::Stream, String>
+where
+    T: SizedSample,
+    f32: FromSample<T>,
+{
+    let ch = config.channels as usize;
+    let err_sh = shared.clone();
+    device
+        .build_input_stream(
+            config.clone(),
+            move |data: &[T], info: &cpal::InputCallbackInfo| {
+                let ts = info.timestamp();
+                shared.in_latency_us.store(ts.callback.duration_since(ts.capture).as_micros() as u64, Ordering::Relaxed);
+                let (mut pl, mut pr) = (0.0f32, 0.0f32);
+                for f in data.chunks(ch.max(1)) {
+                    let l: f32 = cpal::Sample::from_sample(f[0]);
+                    let r: f32 = if ch > 1 { cpal::Sample::from_sample(f[1]) } else { l };
+                    pl = pl.max(l.abs());
+                    pr = pr.max(r.abs());
+                    if tx.slots() >= 2 {
+                        let _ = tx.push(l);
+                        let _ = tx.push(r);
+                    }
+                }
+                shared.input_peak[0].set(shared.input_peak[0].get().max(pl));
+                shared.input_peak[1].set(shared.input_peak[1].get().max(pr));
+            },
+            move |_err: cpal::Error| {
+                err_sh.input_running.store(false, Ordering::Relaxed);
+            },
+            None,
+        )
+        .map_err(|e| e.to_string())
 }
 
 fn build<T>(device: &cpal::Device, config: &StreamConfig, mut engine: Engine, io: Io) -> Result<cpal::Stream, String>
@@ -302,14 +458,18 @@ where
     let sr = config.sample_rate as f64;
     let mut l = vec![0.0f32; SCRATCH];
     let mut r = vec![0.0f32; SCRATCH];
-    let Io { mut rx, mut garbage, mut midi, mut played, shared } = io;
+    let Io { mut rx, mut garbage, mut midi, mut played, shared, mut input, mut rec_frames, mut rec_chunks } = io;
+    let mut in_l = vec![0.0f32; SCRATCH];
+    let mut in_r = vec![0.0f32; SCRATCH];
     let mut router = MidiRouter::default();
     let err_shared = shared.clone();
     let stream = device
         .build_output_stream(
             config.clone(),
-            move |data: &mut [T], _info: &cpal::OutputCallbackInfo| {
+            move |data: &mut [T], info: &cpal::OutputCallbackInfo| {
                 let t0 = Instant::now();
+                let ts = info.timestamp();
+                shared.out_latency_us.store(ts.playback.duration_since(ts.callback).as_micros() as u64, Ordering::Relaxed);
                 while let Ok(cmd) = rx.pop() {
                     match cmd {
                         Command::SetProject(p) => {
@@ -327,6 +487,9 @@ where
                         Command::LiveNote { channel, key, vel, on } => engine.live_note(channel, key, vel, on),
                         Command::Panic => engine.panic(),
                         Command::TestTone => engine.test_tone(),
+                        Command::PlayCountIn(bars) => engine.play_with_count_in(bars),
+                        Command::Metronome(on) => engine.set_metronome(on),
+                        Command::Recording(on) => engine.set_recording(on),
                     }
                 }
                 let target = shared.midi_target.load(Ordering::Relaxed);
@@ -341,7 +504,44 @@ where
                 let mut done = 0;
                 while done < frames {
                     let n = (frames - done).min(SCRATCH);
-                    engine.render(&mut l[..n], &mut r[..n]);
+                    // Live input: keep about one buffer queued (drop extra if the
+                    // two devices drift apart), zero-fill if it ran dry.
+                    let mut avail = input.slots() / 2;
+                    let keep = n * 2;
+                    if avail > keep + n {
+                        let skip = (avail - keep) * 2;
+                        if let Ok(chunk) = input.read_chunk(skip) {
+                            chunk.commit_all();
+                        }
+                        avail = keep;
+                    }
+                    shared.in_fill_frames.store(avail as u64, Ordering::Relaxed);
+                    let got = avail.min(n);
+                    for i in 0..got {
+                        in_l[i] = input.pop().unwrap_or(0.0);
+                        in_r[i] = input.pop().unwrap_or(0.0);
+                    }
+                    in_l[got..n].fill(0.0);
+                    in_r[got..n].fill(0.0);
+                    // Capture for recording (before render: position of the first frame).
+                    let capturing = shared.rec_audio.load(Ordering::Relaxed) && engine.is_playing() && !engine.counting_in();
+                    if capturing {
+                        let lat_us = shared.out_latency_us.load(Ordering::Relaxed) + shared.in_latency_us.load(Ordering::Relaxed);
+                        let extra = shared.rec_offset_us.load(Ordering::Relaxed) as i64 as f64 / 1e6;
+                        let lat = lat_us as f64 / 1e6 + avail as f64 / sr + extra;
+                        let tick = engine.position() - lat * engine.project().ticks_per_second();
+                        let room = rec_frames.slots() / 2;
+                        let take = n.min(room);
+                        for i in 0..take {
+                            let _ = rec_frames.push(in_l[i]);
+                            let _ = rec_frames.push(in_r[i]);
+                        }
+                        if take < n {
+                            shared.rec_dropped.fetch_add((n - take) as u64, Ordering::Relaxed);
+                        }
+                        let _ = rec_chunks.push(RecChunk { tick, frames: take as u32 });
+                    }
+                    engine.render_io(&mut l[..n], &mut r[..n], &in_l[..n], &in_r[..n]);
                     for i in 0..n {
                         let frame = &mut data[(done + i) * channels..(done + i + 1) * channels];
                         for (c, s) in frame.iter_mut().enumerate() {

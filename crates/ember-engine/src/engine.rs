@@ -253,7 +253,24 @@ pub struct Engine {
     /// Remaining samples / phase of the output test tone.
     tone_left: usize,
     tone_phase: f32,
+    // Metronome / count-in (heard live, never in exports).
+    metronome: bool,
+    count_in: f64,
+    count_in_total: f64,
+    click_at: [(usize, bool); 8],
+    clicks: usize,
+    click_left: usize,
+    click_phase: f32,
+    click_freq: f32,
+    /// While recording, the song does not wrap at its end (no loop region).
+    recording: bool,
+    // Live audio input for this block (monitoring).
+    inp_l: Vec<f32>,
+    inp_r: Vec<f32>,
+    inp_len: usize,
 }
+
+const CLICK_SECS: f32 = 0.03;
 
 impl Engine {
     pub fn new(project: Project, sample_rate: f32) -> Self {
@@ -278,6 +295,18 @@ impl Engine {
             master_peak: (0.0, 0.0),
             tone_left: 0,
             tone_phase: 0.0,
+            metronome: false,
+            count_in: 0.0,
+            count_in_total: 0.0,
+            click_at: [(0, false); 8],
+            clicks: 0,
+            click_left: 0,
+            click_phase: 0.0,
+            click_freq: 1000.0,
+            recording: false,
+            inp_l: vec![0.0; MAX_BLOCK],
+            inp_r: vec![0.0; MAX_BLOCK],
+            inp_len: 0,
         };
         e.set_project(Box::new(project));
         e
@@ -391,14 +420,40 @@ impl Engine {
         self.playing = true;
     }
 
+    /// Start after `bars` bars of metronome clicks (count-in).
+    pub fn play_with_count_in(&mut self, bars: u32) {
+        self.count_in_total = (bars * crate::project::BAR_TICKS) as f64;
+        self.count_in = self.count_in_total;
+        self.playing = true;
+    }
+
+    /// True during the count-in (transport not moving yet).
+    pub fn counting_in(&self) -> bool {
+        self.playing && self.count_in > 0.0
+    }
+
+    pub fn set_metronome(&mut self, on: bool) {
+        self.metronome = on;
+    }
+
+    /// Recording: song mode keeps going past the last clip.
+    pub fn set_recording(&mut self, on: bool) {
+        self.recording = on;
+    }
+
     pub fn stop(&mut self) {
         self.playing = false;
-        self.pos = 0.0;
+        self.count_in = 0.0;
+        self.pos = match (self.mode, self.project.loop_region) {
+            (PlayMode::Song, Some((s, e))) if e > s => s as f64,
+            _ => 0.0,
+        };
         self.release_all();
     }
 
     pub fn pause(&mut self) {
         self.playing = false;
+        self.count_in = 0.0;
         self.release_all();
     }
 
@@ -467,11 +522,54 @@ impl Engine {
         self.master_peak
     }
 
-    fn loop_len(&self) -> f64 {
+    /// Loop (start, end) in ticks for the current mode.
+    pub fn loop_bounds(&self) -> (f64, f64) {
         match self.mode {
-            PlayMode::Pattern(id) => self.project.pattern(id).map(|p| p.len_ticks()).unwrap_or(16 * STEP_TICKS) as f64,
-            PlayMode::Song => self.project.song_len_ticks() as f64,
+            PlayMode::Pattern(id) => (0.0, self.project.pattern(id).map(|p| p.len_ticks()).unwrap_or(16 * STEP_TICKS) as f64),
+            PlayMode::Song => match self.project.loop_region {
+                Some((s, e)) if e > s => (s as f64, e as f64),
+                _ if self.recording => (0.0, 1.0e12),
+                _ => (0.0, self.project.song_len_ticks() as f64),
+            },
         }
+    }
+
+    /// Queue clicks for beats in [a, b) (ticks); `first` = sample offset of `a`.
+    fn queue_clicks(&mut self, a: f64, b: f64, first: usize, samples_per_tick: f64, n: usize) {
+        let beat = crate::project::PPQ as f64;
+        let mut k = (a / beat).ceil();
+        while k * beat < b {
+            if self.clicks < self.click_at.len() {
+                let off = first + ((k * beat - a) * samples_per_tick) as usize;
+                let accent = (k as i64).rem_euclid(4) == 0;
+                self.click_at[self.clicks] = (off.min(n.saturating_sub(1)), accent);
+                self.clicks += 1;
+            }
+            k += 1.0;
+        }
+    }
+
+    fn mix_clicks(&mut self, out_l: &mut [f32], out_r: &mut [f32]) {
+        let len = (self.sr * CLICK_SECS) as usize;
+        let mut next = 0;
+        for i in 0..out_l.len() {
+            while next < self.clicks && self.click_at[next].0 == i {
+                let accent = self.click_at[next].1;
+                self.click_left = len;
+                self.click_phase = 0.0;
+                self.click_freq = if accent { 1600.0 } else { 1000.0 };
+                next += 1;
+            }
+            if self.click_left > 0 {
+                let env = self.click_left as f32 / len as f32;
+                let v = (self.click_phase * std::f32::consts::TAU).sin() * 0.3 * env * env;
+                self.click_phase = (self.click_phase + self.click_freq / self.sr).fract();
+                self.click_left -= 1;
+                out_l[i] += v;
+                out_r[i] += v;
+            }
+        }
+        self.clicks = 0;
     }
 
     fn trigger(&mut self, chan: usize, key: u8, vel: f32, slide: bool) {
@@ -548,7 +646,7 @@ impl Engine {
         }
     }
 
-    fn mix_audio_clips(&mut self, a: f64, loop_len: f64, ticks_per_sample: f64, n: usize) {
+    fn mix_audio_clips(&mut self, a: f64, ls: f64, le: f64, ticks_per_sample: f64, n: usize) {
         let tps = self.project.ticks_per_second();
         let b = a + n as f64 * ticks_per_sample;
         for clip in &self.project.audio_clips {
@@ -557,9 +655,9 @@ impl Engine {
                 continue;
             }
             let (cs, ce) = (clip.start as f64, (clip.start + clip.len) as f64);
-            // Skip clips outside this block (a wrapped block also covers [0, b - loop_len)).
-            let wraps = b > loop_len;
-            let hit = (ce > a && cs < b) || (wraps && cs < b - loop_len);
+            // Skip clips outside this block (a wrapped block also covers [ls, ls + b - le)).
+            let wraps = b > le;
+            let hit = (ce > a && cs < b) || (wraps && cs < ls + (b - le) && ce > ls);
             if !hit {
                 continue;
             }
@@ -571,8 +669,8 @@ impl Engine {
             let src_end = data.frames() as f64;
             for i in 0..n {
                 let mut tick = a + i as f64 * ticks_per_sample;
-                if tick >= loop_len {
-                    tick -= loop_len;
+                if tick >= le {
+                    tick = ls + (tick - le);
                 }
                 if tick < cs || tick >= ce {
                     continue;
@@ -592,10 +690,23 @@ impl Engine {
 
     /// Render audio. Buffers may be any length.
     pub fn render(&mut self, out_l: &mut [f32], out_r: &mut [f32]) {
+        self.render_io(out_l, out_r, &[], &[]);
+    }
+
+    /// Render with live audio input (same length as the output, or empty).
+    pub fn render_io(&mut self, out_l: &mut [f32], out_r: &mut [f32], in_l: &[f32], in_r: &[f32]) {
         let n = out_l.len().min(out_r.len());
         let mut done = 0;
         while done < n {
             let len = (n - done).min(MAX_BLOCK);
+            let have = in_l.len().min(in_r.len()).saturating_sub(done).min(len);
+            if have > 0 {
+                self.inp_l[..have].copy_from_slice(&in_l[done..done + have]);
+                self.inp_r[..have].copy_from_slice(&in_r[done..done + have]);
+            }
+            self.inp_l[have..len].fill(0.0);
+            self.inp_r[have..len].fill(0.0);
+            self.inp_len = if have > 0 { len } else { 0 };
             self.render_block(&mut out_l[done..done + len], &mut out_r[done..done + len]);
             done += len;
         }
@@ -609,27 +720,43 @@ impl Engine {
         self.events.clear();
 
         // Where this block starts in song time (for audio clips).
-        let mut clip_window: Option<(f64, f64)> = None;
+        let mut clip_window: Option<(f64, f64, f64)> = None;
         // 1. Sequencer: gather events for this block.
-        if self.playing {
-            let len = self.loop_len().max(1.0);
-            if self.pos >= len {
-                self.pos %= len;
+        self.clicks = 0;
+        if self.playing && self.count_in > 0.0 {
+            // Count-in: clicks only, the song waits.
+            let block_ticks = n as f64 * ticks_per_sample;
+            let e0 = self.count_in_total - self.count_in;
+            let e1 = (e0 + block_ticks).min(self.count_in_total);
+            self.queue_clicks(e0, e1, 0, samples_per_tick, n);
+            self.count_in = (self.count_in - block_ticks).max(0.0);
+        } else if self.playing {
+            let (ls, le) = self.loop_bounds();
+            let span = (le - ls).max(1.0);
+            if self.pos >= le {
+                self.pos = ls + (self.pos - le) % span;
             }
             let block_ticks = n as f64 * ticks_per_sample;
             let a = self.pos;
             let b = a + block_ticks;
             let elapsed0 = self.elapsed;
             if self.mode == PlayMode::Song {
-                clip_window = Some((a, len));
+                clip_window = Some((a, ls, le));
             }
-            if b <= len {
+            if b <= le {
                 self.collect_range(a, b, 0, samples_per_tick, elapsed0);
+                if self.metronome {
+                    self.queue_clicks(a, b, 0, samples_per_tick, n);
+                }
             } else {
                 // Loop wrap inside this block.
-                self.collect_range(a, len, 0, samples_per_tick, elapsed0);
-                let first = ((len - a) * samples_per_tick) as usize;
-                self.collect_range(0.0, b - len, first.min(n - 1), samples_per_tick, elapsed0 + (len - a));
+                self.collect_range(a, le, 0, samples_per_tick, elapsed0);
+                let first = ((le - a) * samples_per_tick) as usize;
+                self.collect_range(ls, ls + (b - le), first.min(n - 1), samples_per_tick, elapsed0 + (le - a));
+                if self.metronome {
+                    self.queue_clicks(a, le, 0, samples_per_tick, n);
+                    self.queue_clicks(ls, ls + (b - le), first.min(n - 1), samples_per_tick, n);
+                }
             }
             // Note-offs due in this block.
             let e1 = elapsed0 + block_ticks;
@@ -648,7 +775,7 @@ impl Engine {
                     i += 1;
                 }
             }
-            self.pos = b % len;
+            self.pos = if b < le { b } else { ls + (b - le) % span };
             self.elapsed = e1;
         }
         // Offs before ons at the same offset, so retriggers work.
@@ -702,8 +829,22 @@ impl Engine {
         }
 
         // 3b. Audio clips (song mode) straight into their mixer inputs.
-        if let Some((a, loop_len)) = clip_window {
-            self.mix_audio_clips(a, loop_len, ticks_per_sample, n);
+        if let Some((a, ls, le)) = clip_window {
+            self.mix_audio_clips(a, ls, le, ticks_per_sample, n);
+        }
+        // 3c. Live input monitoring through the track's effects.
+        if self.inp_len == n {
+            for (ti, mt) in self.project.mixer.iter().enumerate() {
+                if !mt.monitor || mt.input == crate::project::InputSel::None {
+                    continue;
+                }
+                let Some(t) = self.tracks.get_mut(ti) else { continue };
+                for i in 0..n {
+                    let (l, r) = mt.input.pick(self.inp_l[i], self.inp_r[i]);
+                    t.in_l[i] += l;
+                    t.in_r[i] += r;
+                }
+            }
         }
 
         // 4. Insert tracks (1..): effects, fader, sum to master input.
@@ -776,6 +917,9 @@ impl Engine {
         } else {
             out_l.fill(0.0);
             out_r.fill(0.0);
+        }
+        if self.clicks > 0 || self.click_left > 0 {
+            self.mix_clicks(out_l, out_r);
         }
         if self.tone_left > 0 {
             let step = 440.0 / self.sr;

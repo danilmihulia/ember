@@ -244,6 +244,48 @@ fn track(app: &mut EmberApp, ui: &mut egui::Ui, ti: usize) {
         ui.text_edit_singleline(&mut t2.name);
     });
     let mut changed = t2.name != t.name;
+    if ti > 0 {
+        ui.add_space(4.0);
+        egui::Frame::new().fill(theme::SURFACE).corner_radius(4.0).inner_margin(6.0).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Record").strong());
+                egui::ComboBox::from_id_salt("track_input").selected_text(t2.input.name()).show_ui(ui, |ui| {
+                    for sel in ember_engine::project::InputSel::ALL {
+                        if ui.selectable_label(t2.input == sel, sel.name()).clicked() {
+                            t2.input = sel;
+                            changed = true;
+                        }
+                    }
+                });
+            });
+            if t2.input != ember_engine::project::InputSel::None {
+                ui.horizontal(|ui| {
+                    let arm = egui::Button::new(RichText::new("Arm").strong().color(if t2.arm { theme::TEXT } else { theme::BAD })).fill(if t2.arm { theme::BAD } else { theme::SURFACE_HI });
+                    if ui.add(arm).on_hover_text("Record this input when you press Rec").clicked() {
+                        t2.arm = !t2.arm;
+                        changed = true;
+                    }
+                    if ui.selectable_label(t2.monitor, "Monitor").on_hover_text("Hear the input through this track's effects. Use headphones to avoid feedback.").clicked() {
+                        t2.monitor = !t2.monitor;
+                        changed = true;
+                    }
+                    let (l, r) = t2.input.pick(app.rec.input_level.0, app.rec.input_level.1);
+                    crate::widgets::meter(ui, egui::vec2(60.0, 14.0), l, r);
+                });
+                match &app.audio {
+                    Some(a) if a.has_input() => {
+                        let name = a.input_name.clone().unwrap_or_default();
+                        ui.label(RichText::new(format!("From: {name}")).small().color(theme::TEXT_DIM));
+                    }
+                    Some(a) => {
+                        let why = a.input_error.clone().unwrap_or_else(|| "starting input…".into());
+                        ui.label(RichText::new(why).small().color(theme::WARN));
+                    }
+                    None => {}
+                }
+            }
+        });
+    }
     let mut structural: Option<Box<dyn FnOnce(&mut ember_engine::project::MixerTrack)>> = None;
     let n = t2.effects.len();
     let track_names: Vec<String> = app.project.mixer.iter().enumerate().map(|(i, m)| format!("{i}: {}", m.name)).collect();

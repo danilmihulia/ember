@@ -205,6 +205,41 @@ pub struct FxSlot {
     pub params: EffectParams,
 }
 
+/// Which audio input channels feed a mixer track.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum InputSel {
+    #[default]
+    None,
+    /// Input 1 (mono, centered).
+    Left,
+    /// Input 2 (mono, centered).
+    Right,
+    /// Inputs 1-2 as stereo.
+    Stereo,
+}
+
+impl InputSel {
+    pub const ALL: [InputSel; 4] = [InputSel::None, InputSel::Left, InputSel::Right, InputSel::Stereo];
+    pub fn name(self) -> &'static str {
+        match self {
+            InputSel::None => "No input",
+            InputSel::Left => "In 1 (mono)",
+            InputSel::Right => "In 2 (mono)",
+            InputSel::Stereo => "In 1-2 (stereo)",
+        }
+    }
+    /// (left, right) of this selection from a stereo input frame.
+    #[inline]
+    pub fn pick(self, l: f32, r: f32) -> (f32, f32) {
+        match self {
+            InputSel::None => (0.0, 0.0),
+            InputSel::Left => (l, l),
+            InputSel::Right => (r, r),
+            InputSel::Stereo => (l, r),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MixerTrack {
     pub id: u32,
@@ -214,6 +249,15 @@ pub struct MixerTrack {
     pub mute: bool,
     pub solo: bool,
     pub effects: Vec<FxSlot>,
+    /// Audio input routed into this track (for recording / monitoring).
+    #[serde(default)]
+    pub input: InputSel,
+    /// Record-armed: records its input when the transport records.
+    #[serde(default)]
+    pub arm: bool,
+    /// Hear the input through this track's effects while playing / recording.
+    #[serde(default)]
+    pub monitor: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -229,6 +273,9 @@ pub struct Project {
     pub playlist_rows: usize,
     #[serde(default)]
     pub audio_clips: Vec<AudioClip>,
+    /// Song-mode loop (start, end) in ticks; `None` = whole song.
+    #[serde(default)]
+    pub loop_region: Option<(u32, u32)>,
     pub mixer: Vec<MixerTrack>,
     pub next_id: u32,
 }
@@ -251,6 +298,7 @@ impl Project {
             playlist: vec![],
             playlist_rows: 8,
             audio_clips: vec![],
+            loop_region: None,
             mixer: vec![],
             next_id: 1,
         };
@@ -278,6 +326,9 @@ impl Project {
             mute: false,
             solo: false,
             effects: vec![],
+            input: InputSel::None,
+            arm: false,
+            monitor: false,
         });
         self.mixer.len() - 1
     }

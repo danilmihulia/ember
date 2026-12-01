@@ -6,6 +6,7 @@ pub mod engine;
 pub mod midi;
 pub mod project;
 pub mod render;
+pub mod take;
 pub mod wav;
 
 pub use engine::{Engine, PlayMode, TrackMeter, Update};

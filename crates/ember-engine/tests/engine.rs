@@ -209,3 +209,124 @@ fn audio_clips_save_load_and_share_file_data() {
     assert!(Project::from_json(&old).unwrap().audio_clips.is_empty());
     std::fs::remove_dir_all(&dir).ok();
 }
+
+// ---- Recording support: loop region, count-in, metronome, monitoring -----
+
+fn rim_song() -> (Project, u32) {
+    use ember_engine::project::Clip;
+    let mut p = Project::empty();
+    p.bpm = 120.0; // 1 bar = 2 s = 96000 samples
+    let rim = p.add_channel("Rim", Instrument::drum("rim"), 1);
+    let pid = p.patterns[0].id;
+    p.pattern_mut(pid).unwrap().toggle_step(rim, 0, 60);
+    for bar in 0..4 {
+        p.playlist.push(Clip { pattern: pid, track: 0, start: bar * 384, len: 384 });
+    }
+    p.resolve_samples();
+    (p, rim)
+}
+
+fn run(e: &mut Engine, samples: usize) -> Vec<f32> {
+    let mut l = vec![0.0; samples];
+    let mut r = vec![0.0; samples];
+    for (cl, cr) in l.chunks_mut(256).zip(r.chunks_mut(256)) {
+        e.render(cl, cr);
+    }
+    l
+}
+
+#[test]
+fn loop_region_wraps_inside_the_song() {
+    let (mut p, _) = rim_song();
+    p.loop_region = Some((384, 768)); // bar 2 only
+    let mut e = Engine::new(p, 48000.0);
+    e.set_mode(PlayMode::Song);
+    e.seek(384.0);
+    e.play();
+    let out = run(&mut e, 96000 * 2 + 1000);
+    assert!(first_onset(&out, 0, 1e-4).unwrap() < 4);
+    let again = first_onset(&out, 90000, 1e-4).unwrap();
+    assert!((again as i64 - 96000).abs() <= 2, "looped back to bar 2 at {again}");
+    assert!(e.position() >= 384.0 && e.position() < 768.0);
+    // Stop returns to the loop start.
+    e.stop();
+    assert_eq!(e.position(), 384.0);
+}
+
+#[test]
+fn recording_runs_past_the_song_end() {
+    let (p, _) = rim_song(); // 4 bars = 8 s
+    let mut e = Engine::new(p, 48000.0);
+    e.set_mode(PlayMode::Song);
+    e.set_recording(true);
+    e.play();
+    run(&mut e, 48000 * 9);
+    assert!(e.position() > 4.0 * 384.0, "kept going: {}", e.position());
+}
+
+#[test]
+fn count_in_delays_the_song_by_a_bar_with_clicks() {
+    let (p, _) = rim_song();
+    let mut silent = p.clone();
+    silent.channels[0].mute = true;
+    // With the rim muted, only clicks are heard during the count-in.
+    let mut e = Engine::new(silent, 48000.0);
+    e.set_mode(PlayMode::Song);
+    e.play_with_count_in(1);
+    assert!(e.counting_in());
+    let out = run(&mut e, 96000);
+    let beats: Vec<usize> = (0..4).map(|k| first_onset(&out, k * 24000, 1e-3).unwrap()).collect();
+    for (k, b) in beats.iter().enumerate() {
+        assert!((*b as i64 - k as i64 * 24000).abs() <= 256, "click {k} at {b}");
+    }
+    assert_eq!(e.position(), 0.0, "song has not moved during the count-in");
+    // Then the song starts: the rim lands one bar (within one buffer) late.
+    let mut e = Engine::new(p, 48000.0);
+    e.set_mode(PlayMode::Song);
+    e.play_with_count_in(1);
+    let _ = run(&mut e, 96000);
+    assert!(!e.counting_in());
+    let out = run(&mut e, 2000);
+    assert!(first_onset(&out, 0, 1e-4).unwrap() < 300);
+}
+
+#[test]
+fn metronome_clicks_on_beats_only_when_enabled() {
+    let mut p = Project::empty();
+    p.bpm = 120.0;
+    let pid = p.patterns[0].id;
+    let mut e = Engine::new(p.clone(), 48000.0);
+    e.set_mode(PlayMode::Pattern(pid));
+    e.play();
+    assert!(run(&mut e, 48000).iter().all(|x| x.abs() < 1e-6));
+    let mut e = Engine::new(p, 48000.0);
+    e.set_mode(PlayMode::Pattern(pid));
+    e.set_metronome(true);
+    e.play();
+    let out = run(&mut e, 48000);
+    assert!(first_onset(&out, 0, 1e-3).unwrap() < 4);
+    let second = first_onset(&out, 20000, 1e-3).unwrap();
+    assert!((second as i64 - 24000).abs() <= 2, "beat 2 at {second}");
+    // Accent: bar downbeat is higher pitched, not louder; both audible.
+    assert!(out.iter().fold(0.0f32, |m, x| m.max(x.abs())) < 0.35);
+}
+
+#[test]
+fn input_monitoring_goes_through_the_track() {
+    use ember_engine::project::InputSel;
+    let mut p = Project::empty();
+    p.mixer[2].input = InputSel::Right;
+    p.mixer[2].monitor = true;
+    let mut e = Engine::new(p.clone(), 48000.0);
+    let inp_l = vec![0.9f32; 512];
+    let inp_r = vec![0.25f32; 512];
+    let (mut l, mut r) = (vec![0.0; 512], vec![0.0; 512]);
+    e.render_io(&mut l, &mut r, &inp_l, &inp_r);
+    assert!((l[400] - 0.25).abs() < 1e-3 && (r[400] - 0.25).abs() < 1e-3, "mono input 2 centered: {} {}", l[400], r[400]);
+    // Monitor off -> nothing (even while armed).
+    p.mixer[2].monitor = false;
+    p.mixer[2].arm = true;
+    let mut e = Engine::new(p, 48000.0);
+    e.render_io(&mut l, &mut r, &inp_l, &inp_r);
+    assert!(l.iter().all(|x| x.abs() < 1e-6));
+}

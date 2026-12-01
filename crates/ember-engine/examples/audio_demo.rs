@@ -30,6 +30,7 @@ fn main() {
         c.fade_out = 0.8;
     }
     p.playlist_rows = p.playlist_rows.max(row + 3);
+    p.loop_region = Some((2 * BAR_TICKS, 4 * BAR_TICKS));
     let out = dir.join("audio_demo.ember");
     p.save(&out).unwrap();
     let check = render(&p, PlayMode::Song, 1, 0.0, 48000);

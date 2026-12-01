@@ -31,6 +31,8 @@ enum Drag {
     AudioMove { id: u32, grab: i64 },
     AudioTrimL { id: u32, start: u32, len: u32, offset: f64 },
     AudioTrimR { id: u32 },
+    /// Dragging on the ruler: loop region from the anchor bar.
+    Loop { anchor: u32 },
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -194,7 +196,7 @@ pub fn show(app: &mut EmberApp, ui: &mut egui::Ui) {
         if ui.button("+ Audio").on_hover_text("Import WAV files (or drop them onto the playlist)").clicked() {
             pick_and_import(app);
         }
-        ui.label(RichText::new("Click: place pattern · drag: move · edges: resize/trim · double-click audio: split · right-click: delete · drop WAV files here").small().color(theme::TEXT_DIM));
+        ui.label(RichText::new("Click: place pattern · drag: move · edges: resize/trim · double-click audio: split · right-click: delete · drag on ruler: loop (right-click: clear) · drop WAV files here").small().color(theme::TEXT_DIM));
     });
     ui.separator();
 
@@ -321,6 +323,16 @@ pub fn show(app: &mut EmberApp, ui: &mut egui::Ui) {
             let label = format!("{} -> {}", c.name, if c.mixer_track == 0 { "Master".to_string() } else { format!("Tr {}", c.mixer_track) });
             p.text(r.left_top() + egui::vec2(4.0, 1.0), Align2::LEFT_TOP, label, FontId::proportional(10.0), col);
         }
+        // Loop region
+        if let Some((ls, le)) = app.project.loop_region {
+            let r = Rect::from_min_max(Pos2::new(tick_x(ls as f64), o.y), Pos2::new(tick_x(le as f64), gy));
+            p.rect_filled(r, 2.0, theme::ACCENT.gamma_multiply(0.55));
+            let body = Rect::from_min_max(Pos2::new(r.left(), gy), Pos2::new(r.right(), rect.bottom()));
+            p.rect_filled(body, 0.0, theme::ACCENT.gamma_multiply(0.05));
+            for x in [r.left(), r.right()] {
+                p.line_segment([Pos2::new(x, o.y), Pos2::new(x, rect.bottom())], Stroke::new(1.0, theme::ACCENT.gamma_multiply(0.6)));
+            }
+        }
         if let Some(t) = playhead {
             let x = tick_x(t);
             p.line_segment([Pos2::new(x, o.y), Pos2::new(x, rect.bottom())], Stroke::new(2.0, theme::TEXT));
@@ -356,6 +368,10 @@ pub fn show(app: &mut EmberApp, ui: &mut egui::Ui) {
             }
         }
         if resp.drag_started() {
+            if let Some(pt) = pointer.filter(|pt| pt.y < gy && pt.x >= gx) {
+                app.checkpoint();
+                app.playlist.drag = Drag::Loop { anchor: to_bar(pt.x) as u32 };
+            }
             if let Some(pt) = pointer.filter(|pt| pt.y >= gy) {
                 match hit(pt) {
                     Some(Hit::Pattern(i, edge)) => {
@@ -420,6 +436,11 @@ pub fn show(app: &mut EmberApp, ui: &mut egui::Ui) {
                             c.len = (ne - c.start).min(max_len);
                         }
                     }
+                    Drag::Loop { anchor } => {
+                        let bar = ((pt.x - gx) / bar_w).round().max(0.0) as u32;
+                        let (a, b) = if bar > anchor { (anchor, bar) } else { (bar, anchor + 1) };
+                        app.project.loop_region = Some((a * BAR_TICKS, b.max(a + 1) * BAR_TICKS));
+                    }
                     Drag::None => {}
                 }
                 if d != Drag::None {
@@ -458,7 +479,12 @@ pub fn show(app: &mut EmberApp, ui: &mut egui::Ui) {
                 None => {}
             }
         }
-        if resp.secondary_clicked() {
+        if resp.secondary_clicked() && pointer.is_some_and(|pt| pt.y < gy) && app.project.loop_region.is_some() {
+            app.checkpoint();
+            app.project.loop_region = None;
+            app.touch();
+        }
+        if resp.secondary_clicked() && pointer.is_some_and(|pt| pt.y >= gy) {
             match pointer.and_then(hit) {
                 Some(Hit::Pattern(i, _)) => {
                     app.checkpoint();
