@@ -21,7 +21,7 @@ jobs:
           - { name: Windows x64, os: windows-latest, bin: ember.exe, artifact: ember-windows-x64 }
           - { name: Linux x64, os: ubuntu-latest, bin: ember, artifact: ember-linux-x64 }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Linux system libraries (audio, MIDI, windowing, file dialogs)
@@ -37,7 +37,7 @@ jobs:
       - name: Size
         shell: bash
         run: ls -l target/release/${{ matrix.bin }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.artifact }}
           path: target/release/${{ matrix.bin }}
