@@ -518,7 +518,10 @@ impl EmberApp {
                     self.current_pattern = self.project.patterns.iter().find(|p| p.name == "808").map(|p| p.id).unwrap_or(self.current_pattern);
                 }
             }
-            View::Mixer => self.selection = Selection::Track(4),
+            View::Mixer => {
+                    let tuned = self.project.mixer.iter().position(|t| t.effects.iter().any(|f| f.params.kind() == ember_dsp::effects::EffectKind::Tune));
+                    self.selection = Selection::Track(tuned.unwrap_or(4));
+                }
             _ => {}
         }
         if frames == 15 {

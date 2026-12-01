@@ -9,5 +9,6 @@ pub mod filter;
 pub mod instruments;
 pub mod kit;
 pub mod osc;
+pub mod pitch;
 pub mod sample;
 pub mod util;

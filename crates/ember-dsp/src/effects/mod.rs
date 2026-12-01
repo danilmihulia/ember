@@ -9,6 +9,7 @@ pub mod eq;
 pub mod limiter;
 pub mod reverb;
 pub mod sat;
+pub mod tune;
 
 pub use comp::{Comp, CompParams};
 pub use delay::{Delay, DelayParams, DelaySync};
@@ -16,6 +17,7 @@ pub use eq::{Eq, EqParams};
 pub use limiter::{Limiter, LimiterParams};
 pub use reverb::{Reverb, ReverbParams};
 pub use sat::{Sat, SatMode, SatParams};
+pub use tune::{Scale, Tune, TuneParams};
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum EffectParams {
@@ -25,6 +27,7 @@ pub enum EffectParams {
     Reverb(ReverbParams),
     Delay(DelayParams),
     Limiter(LimiterParams),
+    Tune(TuneParams),
 }
 
 /// Stable discriminant, used to check whether runtime state can be reused.
@@ -36,11 +39,12 @@ pub enum EffectKind {
     Reverb,
     Delay,
     Limiter,
+    Tune,
 }
 
 impl EffectKind {
-    pub const ALL: [EffectKind; 6] =
-        [EffectKind::Eq, EffectKind::Comp, EffectKind::Sat, EffectKind::Reverb, EffectKind::Delay, EffectKind::Limiter];
+    pub const ALL: [EffectKind; 7] =
+        [EffectKind::Tune, EffectKind::Eq, EffectKind::Comp, EffectKind::Sat, EffectKind::Reverb, EffectKind::Delay, EffectKind::Limiter];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -50,6 +54,7 @@ impl EffectKind {
             EffectKind::Reverb => "Reverb",
             EffectKind::Delay => "Delay",
             EffectKind::Limiter => "Limiter",
+            EffectKind::Tune => "Ember Tune",
         }
     }
 
@@ -61,6 +66,7 @@ impl EffectKind {
             EffectKind::Reverb => EffectParams::Reverb(Default::default()),
             EffectKind::Delay => EffectParams::Delay(Default::default()),
             EffectKind::Limiter => EffectParams::Limiter(Default::default()),
+            EffectKind::Tune => EffectParams::Tune(Default::default()),
         }
     }
 }
@@ -74,6 +80,7 @@ impl EffectParams {
             EffectParams::Reverb(_) => EffectKind::Reverb,
             EffectParams::Delay(_) => EffectKind::Delay,
             EffectParams::Limiter(_) => EffectKind::Limiter,
+            EffectParams::Tune(_) => EffectKind::Tune,
         }
     }
 
@@ -99,6 +106,7 @@ pub enum EffectRt {
     Reverb(Reverb),
     Delay(Delay),
     Limiter(Limiter),
+    Tune(Box<Tune>),
 }
 
 impl EffectRt {
@@ -111,6 +119,7 @@ impl EffectRt {
             EffectKind::Reverb => EffectRt::Reverb(Reverb::new(sr)),
             EffectKind::Delay => EffectRt::Delay(Delay::new(sr)),
             EffectKind::Limiter => EffectRt::Limiter(Limiter::new(sr)),
+            EffectKind::Tune => EffectRt::Tune(Box::new(Tune::new(sr))),
         }
     }
 
@@ -122,6 +131,15 @@ impl EffectRt {
             EffectRt::Reverb(_) => EffectKind::Reverb,
             EffectRt::Delay(_) => EffectKind::Delay,
             EffectRt::Limiter(_) => EffectKind::Limiter,
+            EffectRt::Tune(_) => EffectKind::Tune,
+        }
+    }
+
+    /// Delay this effect adds, in samples (used to line up recorded audio).
+    pub fn latency(&self) -> usize {
+        match self {
+            EffectRt::Tune(t) => t.latency(),
+            _ => 0,
         }
     }
 
@@ -142,6 +160,7 @@ impl EffectRt {
             (EffectRt::Reverb(e), EffectParams::Reverb(p)) => e.process(p, l, r),
             (EffectRt::Delay(e), EffectParams::Delay(p)) => e.process(p, ctx.bpm, l, r),
             (EffectRt::Limiter(e), EffectParams::Limiter(p)) => e.process(p, l, r),
+            (EffectRt::Tune(e), EffectParams::Tune(p)) => e.process(p, l, r),
             _ => {} // kind mismatch: engine rebuilds state on next sync
         }
     }

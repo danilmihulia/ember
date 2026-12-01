@@ -33,6 +33,10 @@ were used.
 | `effects/limiter.rs` | Lookahead peak limiter with windowed minimum gain | Textbook technique |
 | `effects/sat.rs` | Static waveshapers (tanh, asymmetric, clip, sine fold) + DC blocker | Textbook technique |
 | `engine.rs` | Block rendering split at event offsets (sample-accurate) | Standard audio-engine practice |
+| `pitch.rs` | YIN pitch detection (difference function, cumulative-mean normalisation, threshold, parabolic interpolation) | A. de Cheveigné, H. Kawahara, "YIN, a fundamental frequency estimator for speech and music" (JASA 2002) |
+| `effects/tune.rs` Ember Tune | Nearest-scale-note correction with smoothing (our design) + TD-PSOLA pitch shifting with Hann grains | E. Moulines, F. Charpentier, "Pitch-synchronous waveform processing techniques for text-to-speech synthesis using diphones" (Speech Communication 1990); the 1980s–90s PSOLA patents have expired. Hysteresis, humanize and voiced/unvoiced crossfade are our own |
+| `midi.rs` | MIDI 1.0 message parsing, sustain-pedal note holding | MIDI 1.0 specification (public) |
+| `take.rs`, comping | Latency-compensated take placement, split-and-mute comping with short boundary fades | Standard recording practice; our own implementation |
 
 ## Third-party code (dependencies)
 
@@ -43,11 +47,12 @@ on 2026-11-13: 165 crates, none GPL-only (`self_cell` is
 
 Main ones: `cpal` (audio I/O, Apache-2.0), `egui`/`eframe` (UI, MIT/Apache-2.0),
 `rtrb` (lock-free ring buffer, MIT/Apache-2.0), `hound` (WAV, Apache-2.0),
-`serde`/`serde_json` (MIT/Apache-2.0), `rfd` (file dialogs, MIT).
+`serde`/`serde_json` (MIT/Apache-2.0), `rfd` (file dialogs, MIT), `midir` (MIDI input, MIT).
 The default UI font bundled by egui is under the Ubuntu Font Licence / OFL.
 
 ## Patents
 
 The algorithms above are decades-old and widely published. This is not legal
 advice; before a commercial release, have a lawyer review features that resemble
-patented technology (e.g. advanced pitch correction / time-stretching, planned for v0.2).
+patented technology (e.g. advanced pitch correction / time-stretching). Ember Tune deliberately uses only
+the classic, expired-patent PSOLA method and published YIN detection.

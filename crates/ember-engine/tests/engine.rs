@@ -367,3 +367,19 @@ fn comping_picks_ranges_from_takes_with_short_fades() {
     let r2 = Project::from_json(&p.to_json()).unwrap();
     assert_eq!(r2.audio_clips.iter().filter(|c| c.group == 7).count(), p.audio_clips.len());
 }
+
+#[test]
+fn tune_on_a_vocal_track_keeps_it_on_the_beat() {
+    use ember_dsp::effects::EffectKind;
+    use std::sync::Arc;
+    let mut p = Project::empty();
+    p.bpm = 120.0;
+    // A sung-ish tone (slightly sharp A) starting exactly on bar 2.
+    let sr = 48000.0;
+    let tone: Vec<f32> = (0..48000).map(|i| 0.4 * (i as f32 * 446.0 / sr * std::f32::consts::TAU).sin()).collect();
+    p.add_audio_clip("vox.wav".into(), Arc::new(ember_dsp::sample::SampleData::mono(sr, tone)), 0, 384, 1);
+    p.add_effect(1, EffectKind::Tune);
+    let r = render(&p, PlayMode::Song, 1, 0.0, 48000);
+    let on = first_onset(&r.left, 0, 0.05).unwrap();
+    assert!((on as i64 - 96000).abs() < 200, "onset at {on} (expected ~96000, not ~16 ms late)");
+}

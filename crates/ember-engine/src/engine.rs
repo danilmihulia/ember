@@ -654,14 +654,21 @@ impl Engine {
             if clip.mute {
                 continue;
             }
-            let (cs, ce) = (clip.start as f64, (clip.start + clip.len) as f64);
+            let ti = clip.mixer_track.min(self.tracks.len().saturating_sub(1));
+            // Delay compensation: a track whose effects delay the sound (Ember Tune)
+            // gets its recorded audio that much earlier, so it stays on the beat.
+            let lat_samples: usize = match self.project.mixer.get(ti) {
+                Some(mt) => mt.effects.iter().zip(self.tracks[ti].fx.iter()).filter(|(s, _)| !s.bypass).map(|(_, f)| f.fx.latency()).sum(),
+                None => 0,
+            };
+            let lat = lat_samples as f64 * ticks_per_sample;
+            let (cs, ce) = (clip.start as f64 - lat, (clip.start + clip.len) as f64 - lat);
             // Skip clips outside this block (a wrapped block also covers [ls, ls + b - le)).
             let wraps = b > le;
             let hit = (ce > a && cs < b) || (wraps && cs < ls + (b - le) && ce > ls);
             if !hit {
                 continue;
             }
-            let ti = clip.mixer_track.min(self.tracks.len().saturating_sub(1));
             let Some(t) = self.tracks.get_mut(ti) else { continue };
             let base = db_to_gain(clip.gain_db);
             let clip_secs = clip.len as f64 / tps;

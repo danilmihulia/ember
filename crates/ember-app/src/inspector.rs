@@ -352,6 +352,7 @@ fn effect_ui(ui: &mut egui::Ui, idx: usize, p: &mut EffectParams, tracks: &[Stri
         EffectParams::Reverb(e) => c = reverb_ui(ui, e),
         EffectParams::Delay(e) => c = delay_ui(ui, e),
         EffectParams::Limiter(e) => c = limiter_ui(ui, e),
+        EffectParams::Tune(e) => c = tune_ui(ui, e),
     });
     c
 }
@@ -444,6 +445,30 @@ fn delay_ui(ui: &mut egui::Ui, e: &mut DelayParams) -> bool {
     c |= toggle(ui, "Ping-pong", &mut e.ping_pong);
     c |= param_log(ui, "High cut", &mut e.high_cut, 500.0..=20000.0, " Hz");
     c |= param_log(ui, "Low cut", &mut e.low_cut, 20.0..=2000.0, " Hz");
+    c |= param(ui, "Mix", &mut e.mix, 0.0..=1.0, "");
+    c
+}
+
+fn tune_ui(ui: &mut egui::Ui, e: &mut ember_dsp::effects::TuneParams) -> bool {
+    use ember_dsp::effects::tune::{Scale, KEY_NAMES};
+    let mut c = false;
+    ui.horizontal(|ui| {
+        ui.label("Key");
+        egui::ComboBox::from_id_salt(ui.next_auto_id()).selected_text(KEY_NAMES[e.key as usize % 12]).width(50.0).show_ui(ui, |ui| {
+            for (i, n) in KEY_NAMES.iter().enumerate() {
+                c |= ui.selectable_value(&mut e.key, i as u8, *n).changed();
+            }
+        });
+        egui::ComboBox::from_id_salt(ui.next_auto_id()).selected_text(e.scale.name()).width(130.0).show_ui(ui, |ui| {
+            for s in Scale::ALL {
+                c |= ui.selectable_value(&mut e.scale, s, s.name()).changed();
+            }
+        });
+    });
+    c |= param(ui, "Speed", &mut e.speed, 0.0..=200.0, " ms");
+    ui.label(RichText::new("0 ms = hard/robotic · 20–50 natural · 100+ gentle").small().color(theme::TEXT_DIM));
+    c |= param(ui, "Amount", &mut e.amount, 0.0..=1.0, "");
+    c |= param(ui, "Humanize", &mut e.humanize, 0.0..=1.0, "");
     c |= param(ui, "Mix", &mut e.mix, 0.0..=1.0, "");
     c
 }
