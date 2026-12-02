@@ -904,3 +904,19 @@ fn imported_loops_get_warp_guessed() {
     let cut = ember_dsp::sample::SampleData { channels: 2, sample_rate: 48000.0, data: lp.data[..n * 2].to_vec() };
     assert!(guess_warp("my loop", &cut).is_none());
 }
+
+#[test]
+fn song_key_is_saved_and_old_projects_have_none() {
+    let mut p = Project::empty();
+    assert_eq!(p.scale, ember_dsp::effects::Scale::Chromatic);
+    p.key = 9;
+    p.scale = ember_dsp::effects::Scale::Minor;
+    let back = Project::from_json(&p.to_json()).unwrap();
+    assert_eq!((back.key, back.scale), (9, ember_dsp::effects::Scale::Minor));
+    // A project saved before keys existed opens with no scale.
+    let mut v: serde_json::Value = serde_json::from_str(&p.to_json()).unwrap();
+    v.as_object_mut().unwrap().remove("key");
+    v.as_object_mut().unwrap().remove("scale");
+    let old = Project::from_json(&v.to_string()).unwrap();
+    assert_eq!((old.key, old.scale), (0, ember_dsp::effects::Scale::Chromatic));
+}

@@ -441,6 +441,12 @@ pub struct Project {
     pub bpm: f32,
     /// 0..1, delays every second 1/16 step by up to half a step.
     pub swing: f32,
+    /// Song key (0 = C … 11 = B) and scale: the piano roll highlights it and
+    /// builds chords from it. Chromatic = no key set.
+    #[serde(default)]
+    pub key: u8,
+    #[serde(default)]
+    pub scale: ember_dsp::effects::Scale,
     pub channels: Vec<Channel>,
     pub patterns: Vec<Pattern>,
     pub playlist: Vec<Clip>,
@@ -470,6 +476,8 @@ impl Project {
             name: "Untitled".into(),
             bpm: 140.0,
             swing: 0.0,
+            key: 0,
+            scale: ember_dsp::effects::Scale::Chromatic,
             channels: vec![],
             patterns: vec![],
             playlist: vec![],

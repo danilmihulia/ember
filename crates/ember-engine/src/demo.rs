@@ -29,6 +29,8 @@ pub fn trap_demo() -> Project {
     p.name = "Ember Demo — Night Drive".into();
     p.bpm = 140.0;
     p.swing = 0.0;
+    p.key = 0; // C minor
+    p.scale = ember_dsp::effects::Scale::Minor;
     p.mixer[1].name = "Kick".into();
     p.mixer[2].name = "Clap".into();
     p.mixer[3].name = "Hats".into();

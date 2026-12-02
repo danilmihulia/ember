@@ -3,6 +3,7 @@
 //! selection, keeping the list sorted by (start, key).
 
 use crate::project::{Note, BAR_TICKS, PPQ};
+use ember_dsp::effects::Scale;
 
 /// Sort notes and return the indices of the ones marked `true`.
 fn finish(mut tagged: Vec<(Note, bool)>, notes: &mut Vec<Note>) -> Vec<usize> {
@@ -114,6 +115,137 @@ pub fn steps_needed(notes: &[Note]) -> u32 {
     end.div_ceil(BAR_TICKS) * (BAR_TICKS / crate::project::STEP_TICKS)
 }
 
+/// Is `key` in the scale built on `root` (0 = C)?
+pub fn in_scale(key: u8, root: u8, scale: Scale) -> bool {
+    scale.steps().contains(&((key as i32 - root as i32).rem_euclid(12) as u8))
+}
+
+/// The nearest scale note to `key` (ties go up).
+pub fn snap_to_scale(key: u8, root: u8, scale: Scale) -> u8 {
+    for d in 0..12i32 {
+        for k in [key as i32 + d, key as i32 - d] {
+            if (0..=127).contains(&k) && in_scale(k as u8, root, scale) {
+                return k as u8;
+            }
+        }
+    }
+    key
+}
+
+/// Move the selected notes (or all) to the nearest scale note.
+pub fn fit_to_scale(notes: &mut Vec<Note>, sel: &[usize], root: u8, scale: Scale) -> Vec<usize> {
+    let all = sel.is_empty();
+    let mut t = tag(notes, sel);
+    for (n, s) in t.iter_mut() {
+        if *s || all {
+            n.key = snap_to_scale(n.key, root, scale);
+            *s = !all;
+        }
+    }
+    finish(t, notes)
+}
+
+/// Chord shapes the piano roll can stamp with one click.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Chord {
+    /// Three notes stacked in thirds from the song's scale (falls back to major).
+    ScaleTriad,
+    /// Four notes stacked in thirds from the song's scale (falls back to dominant 7).
+    Scale7,
+    Major,
+    Minor,
+    Dim,
+    Aug,
+    Sus2,
+    Sus4,
+    Maj7,
+    Min7,
+    Dom7,
+    Min9,
+    Power,
+    Octave,
+}
+
+impl Chord {
+    pub const ALL: [Chord; 14] = [
+        Chord::ScaleTriad,
+        Chord::Scale7,
+        Chord::Major,
+        Chord::Minor,
+        Chord::Dim,
+        Chord::Aug,
+        Chord::Sus2,
+        Chord::Sus4,
+        Chord::Maj7,
+        Chord::Min7,
+        Chord::Dom7,
+        Chord::Min9,
+        Chord::Power,
+        Chord::Octave,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Chord::ScaleTriad => "Scale triad",
+            Chord::Scale7 => "Scale 7th",
+            Chord::Major => "Major",
+            Chord::Minor => "Minor",
+            Chord::Dim => "Diminished",
+            Chord::Aug => "Augmented",
+            Chord::Sus2 => "Sus2",
+            Chord::Sus4 => "Sus4",
+            Chord::Maj7 => "Major 7",
+            Chord::Min7 => "Minor 7",
+            Chord::Dom7 => "Dominant 7",
+            Chord::Min9 => "Minor 9",
+            Chord::Power => "Power (5th)",
+            Chord::Octave => "Octave",
+        }
+    }
+
+    /// Keys of the chord with `bottom` as its lowest note (kept inside 0..=127).
+    pub fn keys(self, bottom: u8, root: u8, scale: Scale) -> Vec<u8> {
+        let fixed: &[u8] = match self {
+            Chord::Major => &[0, 4, 7],
+            Chord::Minor => &[0, 3, 7],
+            Chord::Dim => &[0, 3, 6],
+            Chord::Aug => &[0, 4, 8],
+            Chord::Sus2 => &[0, 2, 7],
+            Chord::Sus4 => &[0, 5, 7],
+            Chord::Maj7 => &[0, 4, 7, 11],
+            Chord::Min7 => &[0, 3, 7, 10],
+            Chord::Dom7 => &[0, 4, 7, 10],
+            Chord::Min9 => &[0, 3, 7, 10, 14],
+            Chord::Power => &[0, 7],
+            Chord::Octave => &[0, 12],
+            Chord::ScaleTriad | Chord::Scale7 => &[],
+        };
+        let offsets: Vec<u8> = if fixed.is_empty() {
+            let count = if self == Chord::ScaleTriad { 3 } else { 4 };
+            // Thirds only make sense in 7-note scales.
+            if scale.steps().len() == 7 && in_scale(bottom, root, scale) {
+                // Scale notes upwards from `bottom`, every second one.
+                let mut ladder = vec![];
+                let mut k = bottom as i32;
+                while ladder.len() < count * 2 && k <= bottom as i32 + 36 {
+                    if in_scale((k.rem_euclid(128)) as u8, root, scale) {
+                        ladder.push((k - bottom as i32) as u8);
+                    }
+                    k += 1;
+                }
+                ladder.into_iter().step_by(2).take(count).collect()
+            } else if count == 3 {
+                vec![0, 4, 7]
+            } else {
+                vec![0, 4, 7, 10]
+            }
+        } else {
+            fixed.to_vec()
+        };
+        offsets.into_iter().map(|o| bottom as u32 + o as u32).filter(|&k| k <= 127).map(|k| k as u8).collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -168,5 +300,28 @@ mod tests {
         delete(&mut v, &s);
         assert_eq!(v.len(), 1);
         assert_eq!(steps_needed(&[n(380, 60)]), 32, "a note crossing bar 1 needs 2 bars");
+    }
+
+    #[test]
+    fn scale_snapping_and_chords() {
+        // A minor: A B C D E F G.
+        let (a, m) = (9, Scale::Minor);
+        assert!(in_scale(57, a, m) && in_scale(60, a, m) && !in_scale(61, a, m));
+        assert_eq!(snap_to_scale(61, a, m), 62, "C# -> D (tie goes up)");
+        assert_eq!(snap_to_scale(56, a, m), 57, "G# -> A");
+        // Diatonic triads in A minor: Am, C major, Bdim.
+        assert_eq!(Chord::ScaleTriad.keys(57, a, m), vec![57, 60, 64]);
+        assert_eq!(Chord::ScaleTriad.keys(60, a, m), vec![60, 64, 67]);
+        assert_eq!(Chord::ScaleTriad.keys(59, a, m), vec![59, 62, 65]);
+        assert_eq!(Chord::Scale7.keys(62, a, m), vec![62, 65, 69, 72], "Dm7");
+        // Outside the scale or with no key: plain major.
+        assert_eq!(Chord::ScaleTriad.keys(61, a, m), vec![61, 65, 68]);
+        assert_eq!(Chord::ScaleTriad.keys(60, 0, Scale::Chromatic), vec![60, 64, 67]);
+        assert_eq!(Chord::Min9.keys(57, 0, Scale::Chromatic), vec![57, 60, 64, 67, 71]);
+        assert_eq!(Chord::Octave.keys(120, 0, Scale::Chromatic), vec![120], "no keys above 127");
+        let mut v = vec![n(0, 61), n(24, 66), n(48, 60)];
+        let sel = fit_to_scale(&mut v, &[0, 1], a, m);
+        assert_eq!(v.iter().map(|x| x.key).collect::<Vec<_>>(), vec![62, 67, 60]);
+        assert_eq!(sel, vec![0, 1]);
     }
 }

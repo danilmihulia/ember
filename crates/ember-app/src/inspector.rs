@@ -493,7 +493,8 @@ fn track(app: &mut EmberApp, ui: &mut egui::Ui, ti: usize) {
             .on_hover_text("Replaces this track's effects with a ready vocal chain (undo: Cmd+Z)");
         });
         if let Some(v) = pick {
-            // Keep the key/scale of an Ember Tune already on the track; otherwise chromatic (safe in any key).
+            // Keep the key/scale of an Ember Tune already on the track; otherwise the song key
+            // from the piano roll (chromatic when none is set: safe in any key).
             let (key, scale) = t
                 .effects
                 .iter()
@@ -501,7 +502,7 @@ fn track(app: &mut EmberApp, ui: &mut egui::Ui, ti: usize) {
                     ember_dsp::effects::EffectParams::Tune(tp) => Some((tp.key, tp.scale)),
                     _ => None,
                 })
-                .unwrap_or((0, ember_dsp::effects::Scale::Chromatic));
+                .unwrap_or((app.project.key, app.project.scale));
             app.checkpoint();
             app.project.apply_vocal_preset(ti, v, key, scale);
             app.status = format!("Loaded vocal chain \"{}\" — set the song key in Ember Tune", v.name());

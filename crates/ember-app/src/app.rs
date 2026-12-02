@@ -862,9 +862,6 @@ impl EmberApp {
                     // Show what a selection looks like.
                     self.piano.sel_owner = (self.current_pattern, c.id);
                     self.piano.selected = vec![1, 2, 3];
-                    // Show what a selection looks like.
-                    self.piano.sel_owner = (self.current_pattern, c.id);
-                    self.piano.selected = vec![1, 2, 3];
                 }
             }
             View::Playlist => {

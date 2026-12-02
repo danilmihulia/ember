@@ -11,8 +11,9 @@
 use crate::filter::{Biquad, BiquadKind};
 use crate::pitch::{hz_to_midi, Yin};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Scale {
+    #[default]
     Chromatic,
     Major,
     Minor,

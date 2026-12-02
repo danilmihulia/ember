@@ -65,6 +65,8 @@ Saturator (Tape/Tube/Clip/Fold), Reverb, Delay (tempo-synced, ping-pong), Limite
 | Piano Roll: ↑ ↓ (Shift: octave), ← → | Transpose, move by the snap |
 | Piano Roll: Alt+click | Toggle 808 slide |
 | Piano Roll: Cmd+wheel on note | Velocity |
+| Piano Roll: Vel lane (click / drag) | Set note velocities (only the selected notes while a selection exists) |
+| Piano Roll: key + scale menus | Highlight the song's scale; Fit to scale; chord menu stamps a chord per click |
 | Playlist: click / drag / right-click | Place pattern / move or resize / delete |
 
 On Windows/Linux, Cmd = Ctrl.

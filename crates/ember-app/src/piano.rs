@@ -4,9 +4,12 @@
 //! (Shift: add) · drag note: move the selection · drag right edge: resize ·
 //! right-click: delete · Alt+click: toggle 808 slide · Cmd+wheel over a note: velocity.
 //! Keys: Cmd+A/C/X/V/D, Delete, ↑↓ transpose (Shift: octave), ←→ move by snap.
+//! Song key + scale highlight the rows; Chord stamps a chord per click;
+//! the velocity lane below sets note velocities by clicking / dragging.
 
 use eframe::egui::{self, Align2, Color32, FontId, Key, Modifiers, Pos2, Rect, RichText, Sense, Stroke, StrokeKind};
-use ember_engine::edit;
+use ember_dsp::effects::tune::{Scale, KEY_NAMES};
+use ember_engine::edit::{self, Chord};
 use ember_engine::project::{Note, STEP_TICKS};
 
 use crate::app::{EmberApp, Selection};
@@ -16,6 +19,7 @@ const KEY_H: f32 = 14.0;
 const KEYS_W: f32 = 46.0;
 const LOW_KEY: u8 = 24; // C1
 const HIGH_KEY: u8 = 96; // C7
+const LANE_H: f32 = 70.0;
 
 #[derive(Clone, PartialEq)]
 enum Drag {
@@ -42,11 +46,13 @@ pub struct PianoState {
     clipboard: Vec<Note>,
     clip_span: u32,
     paste_at: u32,
+    /// Chord stamped by a click on empty grid (None = single notes).
+    pub chord: Option<Chord>,
 }
 
 impl Default for PianoState {
     fn default() -> Self {
-        Self { zoom: 28.0, snap: STEP_TICKS, new_len: STEP_TICKS, drag: Drag::None, scrolled_to_notes: false, selected: vec![], sel_owner: (0, 0), clipboard: vec![], clip_span: 0, paste_at: 0 }
+        Self { zoom: 28.0, snap: STEP_TICKS, new_len: STEP_TICKS, drag: Drag::None, scrolled_to_notes: false, selected: vec![], sel_owner: (0, 0), clipboard: vec![], clip_span: 0, paste_at: 0, chord: None }
     }
 }
 
@@ -215,7 +221,7 @@ pub fn show(app: &mut EmberApp, ui: &mut egui::Ui) {
     let held = app.midi.held;
 
     // Toolbar
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new(format!("{chan_name} · {pat_name}")).color(color).strong());
         ui.separator();
         ui.label("Snap");
@@ -240,6 +246,37 @@ pub fn show(app: &mut EmberApp, ui: &mut egui::Ui) {
             let (sel, grid) = (app.piano.selected.clone(), app.piano.snap.max(1));
             modify(app, chan_id, |l| edit::quantize(l, &sel, grid, 1.0));
         }
+        ui.separator();
+        // Song key and scale (saved in the project, one undo step per change).
+        let (mut key, mut scale) = (app.project.key, app.project.scale);
+        egui::ComboBox::from_id_salt("song_key").selected_text(KEY_NAMES[key as usize % 12]).width(44.0).show_ui(ui, |ui| {
+            for (k, n) in KEY_NAMES.iter().enumerate() {
+                ui.selectable_value(&mut key, k as u8, *n);
+            }
+        }).response.on_hover_text("Song key");
+        let scale_txt = if scale == Scale::Chromatic { "No scale" } else { scale.name() };
+        egui::ComboBox::from_id_salt("song_scale").selected_text(scale_txt).width(110.0).show_ui(ui, |ui| {
+            for sc in Scale::ALL {
+                ui.selectable_value(&mut scale, sc, if sc == Scale::Chromatic { "No scale" } else { sc.name() });
+            }
+        }).response.on_hover_text("Scale: its notes are highlighted; Scale chords follow it");
+        if (key, scale) != (app.project.key, app.project.scale) {
+            app.checkpoint();
+            app.project.key = key;
+            app.project.scale = scale;
+            app.touch();
+        }
+        if scale != Scale::Chromatic && ui.button("Fit to scale").on_hover_text("Move notes outside the scale to the nearest scale note (the selection, or every note)").clicked() {
+            let sel = app.piano.selected.clone();
+            modify(app, chan_id, |l| edit::fit_to_scale(l, &sel, key, scale));
+        }
+        let chord_txt = app.piano.chord.map_or("Single notes", |c| c.name());
+        egui::ComboBox::from_id_salt("chord").selected_text(chord_txt).width(100.0).show_ui(ui, |ui| {
+            ui.selectable_value(&mut app.piano.chord, None, "Single notes");
+            for c in Chord::ALL {
+                ui.selectable_value(&mut app.piano.chord, Some(c), c.name());
+            }
+        }).response.on_hover_text("Chord: a click on the grid puts the whole chord (the clicked key is the lowest note). Scale chords use the song key.");
         ui.menu_button("MIDI", |ui| {
             if ui.button("Import MIDI file…").on_hover_text("Replaces this channel's notes in this pattern (Cmd+Z to undo). You can also drop a .mid file on the window.").clicked() {
                 if let Some(p) = rfd::FileDialog::new().add_filter("MIDI", &["mid", "midi"]).pick_file() {
@@ -252,7 +289,7 @@ pub fn show(app: &mut EmberApp, ui: &mut egui::Ui) {
                 ui.close();
             }
         });
-        ui.label(RichText::new("Drag empty: select · Cmd+C/V/D · arrows: move · Alt+click: slide · Cmd+wheel: velocity").small().color(theme::TEXT_DIM));
+        ui.label(RichText::new("Drag empty: select · Cmd+C/V/D · arrows: move · Alt+click: slide · velocity: lane below").small().color(theme::TEXT_DIM));
     });
     ui.separator();
     // A new pattern or channel starts with an empty selection.
@@ -269,7 +306,9 @@ pub fn show(app: &mut EmberApp, ui: &mut egui::Ui) {
     let grid_w = pat_ticks as f32 * tick_w;
     let total = egui::vec2(KEYS_W + grid_w + 40.0, rows * KEY_H);
 
-    let mut scroll = egui::ScrollArea::both().auto_shrink([false, false]);
+    let (song_key, song_scale) = (app.project.key, app.project.scale);
+    let grid_h = (ui.available_height() - LANE_H - 6.0).max(120.0);
+    let mut scroll = egui::ScrollArea::both().id_salt("piano_scroll").auto_shrink([false, false]).max_height(grid_h);
     if !app.piano.scrolled_to_notes {
         // Start scrolled to where the notes are (or middle C).
         let center_key = if notes.is_empty() { 60 } else { notes.iter().map(|n| n.key as u32).sum::<u32>() / notes.len() as u32 } as u8;
@@ -279,7 +318,7 @@ pub fn show(app: &mut EmberApp, ui: &mut egui::Ui) {
     }
     let playhead = if app.is_playing() && !app.song_mode { Some(app.position_ticks()) } else { None };
 
-    scroll.show(ui, |ui| {
+    let out = scroll.show(ui, |ui| {
         let (rect, resp) = ui.allocate_exact_size(total, Sense::click_and_drag());
         let painter = ui.painter_at(rect);
         let origin = rect.min;
@@ -295,7 +334,16 @@ pub fn show(app: &mut EmberApp, ui: &mut egui::Ui) {
         for key in LOW_KEY..=HIGH_KEY {
             let y = key_y(key);
             let row = Rect::from_min_size(Pos2::new(grid_left, y), egui::vec2(grid_w, KEY_H));
-            painter.rect_filled(row, 0.0, if is_black(key) { theme::BG } else { theme::PANEL });
+            let bg = if song_scale == Scale::Chromatic {
+                if is_black(key) { theme::BG } else { theme::PANEL }
+            } else if (key + 12 - song_key % 12) % 12 == 0 {
+                theme::ACCENT_DIM.gamma_multiply(0.45)
+            } else if edit::in_scale(key, song_key, song_scale) {
+                theme::SURFACE
+            } else {
+                theme::BG
+            };
+            painter.rect_filled(row, 0.0, bg);
             if key % 12 == 0 {
                 painter.line_segment([Pos2::new(grid_left, y + KEY_H), Pos2::new(grid_left + grid_w, y + KEY_H)], Stroke::new(1.0, theme::GRID_BAR));
             }
@@ -508,12 +556,25 @@ pub fn show(app: &mut EmberApp, ui: &mut egui::Ui) {
                             let key = to_key(p.y) as u8;
                             app.checkpoint();
                             let len = app.piano.new_len;
+                            let keys = match app.piano.chord {
+                                Some(c) => c.keys(key, song_key, song_scale),
+                                None => vec![key],
+                            };
                             if let Some(pt) = app.project.pattern_mut(app.current_pattern) {
                                 let list = pt.notes.entry(chan_id).or_default();
-                                list.push(Note { start, len, key, vel: 0.8, slide: false });
+                                for &k in &keys {
+                                    list.push(Note { start, len, key: k, vel: 0.8, slide: false });
+                                }
                                 list.sort_by_key(|n| (n.start, n.key));
+                                // Notes reaching past the end grow the pattern (long chords).
+                                let need = edit::steps_needed(list);
+                                if need > pt.steps {
+                                    pt.steps = need.min(256);
+                                }
                             }
-                            app.preview(chan_id, key, true);
+                            for k in keys {
+                                app.preview(chan_id, k, true);
+                            }
                         }
                     }
                 }
@@ -540,4 +601,73 @@ pub fn show(app: &mut EmberApp, ui: &mut egui::Ui) {
             }
         }
     });
+    velocity_lane(app, ui, chan_id, out.state.clamped_offset().x, tick_w, pat_ticks, color);
+}
+
+/// Velocity of every note as a stalk under the grid. Click or drag to set it:
+/// the note(s) nearest the pointer change (only selected ones while a selection exists).
+fn velocity_lane(app: &mut EmberApp, ui: &mut egui::Ui, chan: u32, offset_x: f32, tick_w: f32, pat_ticks: u32, color: Color32) {
+    ui.add_space(4.0);
+    let (lane, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), LANE_H), Sense::click_and_drag());
+    let painter = ui.painter_at(lane);
+    painter.rect_filled(lane, 2.0, theme::BG);
+    let grid_left = lane.left() + KEYS_W - offset_x;
+    let (top, bottom) = (lane.top() + 6.0, lane.bottom() - 3.0);
+    let y_of = |v: f32| bottom - v.clamp(0.0, 1.0) * (bottom - top);
+    let x_of = |t: u32| grid_left + t as f32 * tick_w;
+    for v in [0.25, 0.5, 0.75, 1.0] {
+        let y = y_of(v);
+        painter.line_segment([Pos2::new(lane.left(), y), Pos2::new(lane.right(), y)], Stroke::new(1.0, theme::GRID));
+    }
+    let end = x_of(pat_ticks);
+    if end < lane.right() {
+        painter.rect_filled(Rect::from_min_max(Pos2::new(end, lane.top()), lane.max), 0.0, theme::PANEL);
+    }
+    let notes: Vec<Note> = app.project.pattern(app.current_pattern).map(|p| p.notes_for(chan).to_vec()).unwrap_or_default();
+    let sel = app.piano.selected.clone();
+    for (i, n) in notes.iter().enumerate() {
+        let x = x_of(n.start) + 1.5;
+        let picked = sel.contains(&i);
+        let c = if picked { theme::TEXT } else { color };
+        painter.line_segment([Pos2::new(x, bottom), Pos2::new(x, y_of(n.vel))], Stroke::new(2.0, c));
+        painter.circle_filled(Pos2::new(x, y_of(n.vel)), 3.0, c);
+    }
+    // Fixed label over the key column.
+    let label = Rect::from_min_size(lane.min, egui::vec2(KEYS_W - 2.0, LANE_H));
+    painter.rect_filled(label, 2.0, theme::SURFACE);
+    painter.text(label.center(), Align2::CENTER_CENTER, "Vel", FontId::proportional(11.0), theme::TEXT_DIM);
+
+    let Some(p) = resp.interact_pointer_pos() else {
+        if let Some(h) = resp.hover_pos() {
+            if h.x > label.right() {
+                let v = ((bottom - h.y) / (bottom - top)).clamp(0.0, 1.0);
+                painter.text(h + egui::vec2(8.0, -8.0), Align2::LEFT_BOTTOM, format!("{:.0}%", v * 100.0), FontId::proportional(10.0), theme::TEXT_DIM);
+            }
+        }
+        return;
+    };
+    if p.x <= label.right() || notes.is_empty() {
+        return;
+    }
+    if resp.drag_started() || resp.clicked() {
+        app.checkpoint();
+    }
+    if !(resp.dragged() || resp.clicked() || resp.drag_started()) {
+        return;
+    }
+    // Nearest note start within half a step (all notes starting there = a chord).
+    let reach = (STEP_TICKS as f32 * tick_w * 0.5).max(5.0);
+    let pool: Vec<usize> = (0..notes.len()).filter(|i| sel.is_empty() || sel.contains(i)).collect();
+    let Some(best) = pool.iter().map(|&i| (x_of(notes[i].start) - p.x).abs()).filter(|d| *d <= reach).reduce(f32::min) else { return };
+    let v = ((bottom - p.y) / (bottom - top)).clamp(0.02, 1.0);
+    if let Some(list) = app.project.pattern_mut(app.current_pattern).and_then(|pt| pt.notes.get_mut(&chan)) {
+        for &i in &pool {
+            if (x_of(notes[i].start) - p.x).abs() <= best + 0.5 {
+                if let Some(n) = list.get_mut(i) {
+                    n.vel = v;
+                }
+            }
+        }
+    }
+    app.touch();
 }

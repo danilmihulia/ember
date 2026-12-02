@@ -4,3 +4,4 @@ target/
 .claude/settings.local.json
 .claude/scheduled_tasks.lock
 renders/
+!crates/ember-engine/tests/fixtures/*.wav
