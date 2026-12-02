@@ -14,7 +14,7 @@ were used.
    (step sequencer, piano roll, playlist/arrangement, mixer with inserts,
    sidechain compression) are implemented with our own UI and naming.
 4. Our project format (`.ember`, JSON) is our own. Interchange with other
-   DAWs is via standard formats (WAV now; MIDI planned).
+   DAWs is via standard formats (WAV, MP3/FLAC/OGG/AIFF import, Standard MIDI Files).
 5. DSP uses classic, publicly documented techniques listed below.
 
 ## DSP techniques and their public sources
@@ -67,6 +67,10 @@ on 2026-11-13: 165 crates, none GPL-only (`self_cell` is
 Main ones: `cpal` (audio I/O, Apache-2.0), `egui`/`eframe` (UI, MIT/Apache-2.0),
 `rtrb` (lock-free ring buffer, MIT/Apache-2.0), `hound` (WAV, Apache-2.0),
 `serde`/`serde_json` (MIT/Apache-2.0), `rfd` (file dialogs, MIT), `midir` (MIDI input, MIT).
+`symphonia` (reading MP3/FLAC/OGG Vorbis/AIFF, added 2026-12-02) is under MPL-2.0: a
+file-level copyleft that allows use in MIT software; we use it unmodified, as a library
+(changes to its own files would have to stay MPL-2.0 and public). MP3 patents have expired;
+AAC/M4A decoding is deliberately not enabled.
 The default UI font bundled by egui is under the Ubuntu Font Licence / OFL.
 
 ## Patents

@@ -42,7 +42,7 @@ pub struct BrowserState {
 }
 
 fn is_sound(p: &Path) -> bool {
-    p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("wav") || e.eq_ignore_ascii_case("wave"))
+    ember_engine::wav::is_audio_file(p)
 }
 
 fn list_dir(dir: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
@@ -128,7 +128,7 @@ impl BrowserState {
             self.cache.push(item);
             return Ok(d);
         }
-        let d = Arc::new(ember_engine::wav::read_wav(p)?);
+        let d = Arc::new(ember_engine::wav::read_audio(p)?);
         self.cache.push((p.to_path_buf(), d.clone()));
         if self.cache.len() > CACHE {
             // Keep the newest; the one playing is always the newest.

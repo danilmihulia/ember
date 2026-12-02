@@ -860,3 +860,22 @@ fn browser_preview_plays_once_at_the_right_speed() {
     e.render(&mut l, &mut r);
     assert!(l.iter().all(|x| *x == 0.0), "stop works");
 }
+
+#[test]
+fn reads_flac_and_aiff_like_the_wav() {
+    use ember_engine::wav::{is_audio_file, read_audio};
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let wav = read_audio(&dir.join("tone440.wav")).unwrap();
+    assert_eq!((wav.channels, wav.sample_rate as u32, wav.frames()), (2, 44100, 11025));
+    for f in ["tone440.flac", "tone440.aiff"] {
+        let p = dir.join(f);
+        assert!(is_audio_file(&p));
+        let d = read_audio(&p).unwrap();
+        assert_eq!((d.channels, d.sample_rate as u32), (2, 44100), "{f}");
+        assert!(d.frames() >= 11025 && d.frames() < 11025 + 4096, "{f}: {} frames", d.frames());
+        let err = wav.data.iter().zip(&d.data).fold(0f32, |m, (a, b)| m.max((a - b).abs()));
+        assert!(err < 1e-4, "{f}: lossless, differs by {err}");
+    }
+    assert!(read_audio(&dir.join("missing.mp3")).is_err());
+    assert!(!is_audio_file(std::path::Path::new("notes.txt")));
+}

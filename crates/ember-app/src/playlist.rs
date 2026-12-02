@@ -113,12 +113,11 @@ pub fn import_files(app: &mut EmberApp, files: &[PathBuf], row: usize, start: u3
     let mut row = row;
     let mut first = true;
     for f in files {
-        let ext = f.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-        if ext != "wav" && ext != "wave" {
-            app.status = format!("{}: only WAV files can be imported for now", f.display());
+        if !ember_engine::wav::is_audio_file(f) {
+            app.status = format!("{}: not an audio file Ember can read (WAV, MP3, FLAC, OGG, AIFF)", f.display());
             continue;
         }
-        let data = match ember_engine::wav::read_wav(f) {
+        let data = match ember_engine::wav::read_audio(f) {
             Ok(d) => Arc::new(d),
             Err(e) => {
                 app.status = format!("Could not read {}: {e}", f.display());
@@ -188,7 +187,7 @@ pub fn handle_drops(app: &mut EmberApp, ctx: &egui::Context) {
 }
 
 fn pick_and_import(app: &mut EmberApp) {
-    if let Some(files) = rfd::FileDialog::new().add_filter("Audio (WAV)", &["wav", "wave"]).pick_files() {
+    if let Some(files) = rfd::FileDialog::new().add_filter("Audio", &ember_engine::wav::AUDIO_EXTENSIONS).pick_files() {
         let row = (0..).find(|r| !app.project.audio_clips.iter().any(|c| c.track == *r)).unwrap_or(0);
         import_files(app, &files, row, 0);
     }
@@ -222,10 +221,10 @@ pub fn show(app: &mut EmberApp, ui: &mut egui::Ui) {
             app.checkpoint();
             app.project.playlist_rows += 1;
         }
-        if ui.button("+ Audio").on_hover_text("Import WAV files (or drop them onto the playlist)").clicked() {
+        if ui.button("+ Audio").on_hover_text("Import audio files: WAV, MP3, FLAC, OGG, AIFF (or drop them onto the playlist)").clicked() {
             pick_and_import(app);
         }
-        ui.label(RichText::new("Click: place pattern · drag: move · edges: resize/trim · double-click audio: split · Takes: open lanes, drag over a take to use it · right-click: delete · drag on ruler: loop (right-click: clear) · drop WAV files here").small().color(theme::TEXT_DIM));
+        ui.label(RichText::new("Click: place pattern · drag: move · edges: resize/trim · double-click audio: split · Takes: open lanes, drag over a take to use it · right-click: delete · drag on ruler: loop (right-click: clear) · drop audio files here").small().color(theme::TEXT_DIM));
     });
     ui.separator();
 

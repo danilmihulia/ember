@@ -61,7 +61,7 @@ pub fn show(ui: &mut egui::Ui, ci: &mut ChopInstrument) -> (bool, Action) {
     ui.add_space(6.0);
     ui.label(RichText::new("Ember Chop (sample chopper)").strong().color(theme::ACCENT));
     ui.horizontal(|ui| {
-        if ui.button("Load WAV…").clicked() {
+        if ui.button("Load sound…").on_hover_text("WAV, MP3, FLAC, OGG or AIFF").clicked() {
             act = Action::Load;
         }
         if let Some(s) = &ci.sample {

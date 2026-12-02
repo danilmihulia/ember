@@ -807,7 +807,7 @@ impl Project {
                 c.data.get_or_insert_with(|| d.clone());
                 continue;
             }
-            match crate::wav::read_wav(&c.file) {
+            match crate::wav::read_audio(&c.file) {
                 Ok(d) => {
                     let d = Arc::new(d);
                     cache.push((c.file.clone(), d.clone()));
@@ -944,7 +944,7 @@ pub fn clip_audio(src: &SampleData, curve: Option<&ember_dsp::pitch_edit::PitchC
 pub fn load_sample(r: &SampleRef) -> Result<SampleData, String> {
     match r {
         SampleRef::Builtin(name) => ember_dsp::kit::builtin(name).ok_or_else(|| format!("unknown built-in sound '{name}'")),
-        SampleRef::File(path) => crate::wav::read_wav(path),
+        SampleRef::File(path) => crate::wav::read_audio(path),
     }
 }
 

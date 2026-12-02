@@ -283,7 +283,7 @@ fn channel(app: &mut EmberApp, ui: &mut egui::Ui, id: u32) {
                     d.data = None;
                     changed = true;
                 }
-                if ui.button("Load WAV…").clicked() {
+                if ui.button("Load sound…").on_hover_text("WAV, MP3, FLAC, OGG or AIFF").clicked() {
                     load_file = true;
                 }
             });
@@ -301,8 +301,8 @@ fn channel(app: &mut EmberApp, ui: &mut egui::Ui, id: u32) {
             app.status = format!("{n} slices written to the pattern — open the Piano Roll to rearrange");
         }
         crate::chop_editor::Action::Load => {
-            if let Some(path) = rfd::FileDialog::new().add_filter("Audio", &["wav", "wave"]).pick_file() {
-                match ember_engine::wav::read_wav(&path) {
+            if let Some(path) = rfd::FileDialog::new().add_filter("Audio", &ember_engine::wav::AUDIO_EXTENSIONS).pick_file() {
+                match ember_engine::wav::read_audio(&path) {
                     Ok(data) => {
                         if let Instrument::Chop(ci) = &mut ch.instrument {
                             ci.params.slices = ember_dsp::instruments::chop::slice_by_transients(&data, 0.5);
@@ -320,8 +320,8 @@ fn channel(app: &mut EmberApp, ui: &mut egui::Ui, id: u32) {
         }
     }
     if load_file {
-        if let Some(path) = rfd::FileDialog::new().add_filter("Audio", &["wav", "wave"]).pick_file() {
-            match ember_engine::wav::read_wav(&path) {
+        if let Some(path) = rfd::FileDialog::new().add_filter("Audio", &ember_engine::wav::AUDIO_EXTENSIONS).pick_file() {
+            match ember_engine::wav::read_audio(&path) {
                 Ok(data) => {
                     if let Instrument::Drum(d) = &mut ch.instrument {
                         d.sample = SampleRef::File(path.clone());
