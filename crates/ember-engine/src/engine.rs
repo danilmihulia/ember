@@ -262,6 +262,9 @@ pub struct TrackMeter {
     pub gain_reduction_db: f32,
 }
 
+/// Sound-browser audition level (-6 dB: samples are often mastered loud).
+const PREVIEW_GAIN: f32 = 0.5;
+
 pub struct Engine {
     sr: f32,
     project: Box<Project>,
@@ -292,6 +295,8 @@ pub struct Engine {
     master_peak: (f32, f32),
     /// Remaining samples / phase of the output test tone.
     tone_left: usize,
+    /// Sound-browser audition: sample and read position (frames).
+    preview: Option<(std::sync::Arc<ember_dsp::sample::SampleData>, f64)>,
     tone_phase: f32,
     // Metronome / count-in (heard live, never in exports).
     metronome: bool,
@@ -340,6 +345,7 @@ impl Engine {
             meters: Vec::with_capacity(MAX_TRACKS),
             master_peak: (0.0, 0.0),
             tone_left: 0,
+            preview: None,
             tone_phase: 0.0,
             metronome: false,
             count_in: 0.0,
@@ -585,6 +591,11 @@ impl Engine {
                 self.chans[i].inst.note_off(inst, key);
             }
         }
+    }
+
+    /// Start (or stop with None) auditioning a sound file.
+    pub fn preview(&mut self, s: Option<std::sync::Arc<ember_dsp::sample::SampleData>>) {
+        self.preview = s.map(|d| (d, 0.0));
     }
 
     /// Half a second of 440 Hz at -12 dBFS on top of the mix (device check).
@@ -1063,6 +1074,20 @@ impl Engine {
                 out_r[i] += v;
                 self.tone_phase = (self.tone_phase + step).fract();
                 self.tone_left -= 1;
+            }
+        }
+        if let Some((data, pos)) = &mut self.preview {
+            let step = data.sample_rate as f64 / self.sr as f64;
+            let frames = data.frames() as f64;
+            for i in 0..n {
+                let (l, r) = data.read(*pos);
+                out_l[i] += l * PREVIEW_GAIN;
+                out_r[i] += r * PREVIEW_GAIN;
+                *pos += step;
+            }
+            if *pos >= frames {
+                // The UI still holds the Arc, so this never frees memory here.
+                self.preview = None;
             }
         }
         // Never hand NaN/inf to the sound card.

@@ -42,6 +42,9 @@ pub enum Command {
     Metronome(bool),
     /// Song keeps running past its end (recording).
     Recording(bool),
+    /// Audition a sound file on top of everything (None = stop). The sender
+    /// must keep its own clone of the Arc alive so the audio thread never frees it.
+    Preview(Option<std::sync::Arc<ember_dsp::sample::SampleData>>),
 }
 
 /// A block of recorded input handed to the UI: `frames` stereo frames follow
@@ -505,6 +508,7 @@ where
                         Command::PlayCountIn(bars) => engine.play_with_count_in(bars),
                         Command::Metronome(on) => engine.set_metronome(on),
                         Command::Recording(on) => engine.set_recording(on),
+                        Command::Preview(s) => engine.preview(s),
                     }
                 }
                 let target = shared.midi_target.load(Ordering::Relaxed);

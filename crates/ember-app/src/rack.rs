@@ -46,6 +46,13 @@ pub fn add_channel_menu(app: &mut EmberApp, ui: &mut egui::Ui) {
 }
 
 pub fn show(app: &mut EmberApp, ui: &mut egui::Ui) {
+    // A sound dragged from the browser and dropped here: new channel.
+    let released = ui.ui_contains_pointer() && ui.input(|i| i.pointer.any_released());
+    if released {
+        if let Some(f) = egui::DragAndDrop::take_payload::<crate::browser::BrowserFile>(ui.ctx()) {
+            crate::browser::new_channel(app, &f.0);
+        }
+    }
     ui.horizontal(|ui| {
         add_channel_menu(app, ui);
         ui.label(RichText::new("Click steps to toggle · right-click a channel for options · double-click name for Piano Roll").color(theme::TEXT_DIM).small());

@@ -839,3 +839,24 @@ fn duplicate_and_delete_patterns() {
     let only = one.patterns[0].id;
     assert!(one.remove_pattern(only).is_none(), "the last pattern stays");
 }
+
+#[test]
+fn browser_preview_plays_once_at_the_right_speed() {
+    let mut e = Engine::new(Project::empty(), 48000.0);
+    // 0.1 s of DC at 24 kHz = 4800 output frames at 48 kHz.
+    let s = std::sync::Arc::new(ember_dsp::sample::SampleData::mono(24000.0, vec![0.8; 2400]));
+    e.preview(Some(s.clone()));
+    let mut l = vec![0.0; 9600];
+    let mut r = vec![0.0; 9600];
+    e.render(&mut l, &mut r);
+    let len = l.iter().rposition(|x| x.abs() > 1e-3).unwrap() + 1;
+    assert!((len as i64 - 4800).abs() <= 4, "plays {len} frames");
+    assert!((l[100] - 0.4).abs() < 1e-3, "-6 dB: {}", l[100]);
+    assert_eq!(std::sync::Arc::strong_count(&s), 1, "engine let go of it when done");
+    e.preview(Some(s));
+    e.preview(None);
+    let mut l = vec![0.0; 256];
+    let mut r = vec![0.0; 256];
+    e.render(&mut l, &mut r);
+    assert!(l.iter().all(|x| *x == 0.0), "stop works");
+}

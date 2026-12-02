@@ -54,6 +54,7 @@ Saturator (Tape/Tube/Clip/Fold), Reverb, Delay (tempo-synced, ping-pong), Limite
 | F5 / F6 / F7 / F8 / F9 | Playlist / Channel Rack / Piano Roll / Pitch / Mixer |
 | Delete / Backspace | Remove the selected audio clip |
 | Cmd+D (audio clip selected) | Duplicate the clip right after itself |
+| Sounds panel: click / Up-Down / drag | Listen / next sound / drop on the playlist or rack |
 | Playlist: Alt+drag a clip | Drag a copy |
 | Playlist: M in a row header / double-click its name | Mute the row / rename it |
 | Drop a .mid file on the window | Notes go into the selected channel (Piano Roll > MIDI menu: import / export) |

@@ -69,6 +69,7 @@ pub struct EmberApp {
     pub midi: crate::record::MidiState,
     pub rec: crate::record::AudioRec,
     pub pitch: crate::pitch::PitchState,
+    pub browser: crate::browser::BrowserState,
     /// Mastering assistant running in the background, and its last report.
     pub master_job: Option<std::sync::mpsc::Receiver<(Vec<ember_dsp::effects::EffectParams>, ember_engine::mastering::Report, ember_engine::mastering::Target)>>,
     pub master_report: Option<(ember_engine::mastering::Report, ember_engine::mastering::Target)>,
@@ -123,6 +124,7 @@ impl EmberApp {
             midi: Default::default(),
             rec: Default::default(),
             pitch: Default::default(),
+            browser: crate::browser::BrowserState::new(),
             master_job: None,
             master_report: None,
             stems_job: None,
@@ -795,6 +797,10 @@ impl EmberApp {
 
     fn tabs(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
+            if ui.selectable_label(self.browser.open, "Sounds").on_hover_text("Show / hide the sound browser").clicked() {
+                self.browser.open = !self.browser.open;
+            }
+            ui.separator();
             for (v, name) in [(View::Rack, "Channel Rack"), (View::Piano, "Piano Roll"), (View::Playlist, "Playlist"), (View::Mixer, "Mixer"), (View::Pitch, "Pitch")] {
                 if ui.selectable_label(self.view == v, name).clicked() {
                     self.view = v;
@@ -959,6 +965,9 @@ impl eframe::App for EmberApp {
         egui::Panel::right("inspector").resizable(true).default_size(300.0).show(ui, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| crate::inspector::show(self, ui));
         });
+        if self.browser.open {
+            egui::Panel::left("browser").resizable(true).default_size(230.0).show(ui, |ui| crate::browser::show(self, ui));
+        }
         egui::CentralPanel::default_margins().show(ui, |ui| {
             self.tabs(ui);
             ui.separator();

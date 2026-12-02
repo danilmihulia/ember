@@ -453,6 +453,13 @@ pub fn show(app: &mut EmberApp, ui: &mut egui::Ui) {
 
         // ---- Interaction -------------------------------------------------
         let pointer = resp.interact_pointer_pos().or(resp.hover_pos());
+        // A sound dragged from the browser: new audio clip where it is dropped.
+        if let Some(f) = resp.dnd_release_payload::<crate::browser::BrowserFile>() {
+            if let Some(pt) = ui.ctx().pointer_latest_pos().filter(|pt| pt.y >= gy && pt.x >= gx) {
+                let (row, t) = (to_row(pt.y), snap(x_tick(pt.x)));
+                import_files(app, std::slice::from_ref(&f.0), row, t);
+            }
+        }
         app.playlist.hover = resp.hover_pos().or(ui.ctx().input(|i| i.pointer.hover_pos()).filter(|pt| rect.contains(*pt))).filter(|pt| pt.y >= gy && pt.x >= gx).map(|pt| (to_row(pt.y), snap(x_tick(pt.x))));
         let hit = |pt: Pos2| -> Option<Hit> {
             if let Some(c) = audio.iter().rev().find(|c| on_main(c) && audio_rect(c).contains(pt)) {
