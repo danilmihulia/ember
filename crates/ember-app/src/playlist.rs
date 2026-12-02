@@ -129,7 +129,12 @@ pub fn import_files(app: &mut EmberApp, files: &[PathBuf], row: usize, start: u3
             first = false;
         }
         let mt = free_insert(app);
+        let fname = f.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let warp = ember_engine::project::guess_warp(&fname, &data);
         let id = app.project.add_audio_clip(f.clone(), data, row, start, mt);
+        if let Some(w) = warp {
+            app.project.set_clip_warp(id, w);
+        }
         // Name a still-generic insert after the audio on it.
         let name = app.project.audio_clips.last().map(|c| c.name.clone()).unwrap_or_default();
         if let Some(m) = app.project.mixer.get_mut(mt) {
@@ -141,7 +146,8 @@ pub fn import_files(app: &mut EmberApp, files: &[PathBuf], row: usize, start: u3
             app.project.playlist_rows += 1;
         }
         app.selection = Selection::Audio(id);
-        app.status = format!("Imported {}", f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+        let fitted = warp.map(|w| format!(" · loop at {:.0} BPM, fitted to the project tempo (Warp panel to change)", w.source_bpm)).unwrap_or_default();
+        app.status = format!("Imported {}{fitted}", f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
         row += 1;
     }
     if !first {

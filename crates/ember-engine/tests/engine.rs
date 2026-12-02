@@ -879,3 +879,28 @@ fn reads_flac_and_aiff_like_the_wav() {
     assert!(read_audio(&dir.join("missing.mp3")).is_err());
     assert!(!is_audio_file(std::path::Path::new("notes.txt")));
 }
+
+#[test]
+fn imported_loops_get_warp_guessed() {
+    use ember_engine::project::{bpm_from_name, guess_warp};
+    assert_eq!(bpm_from_name("Drums 90 BPM"), Some(90.0));
+    assert_eq!(bpm_from_name("loop_140bpm_Cmin"), Some(140.0));
+    assert_eq!(bpm_from_name("keys-92.5-bpm"), Some(92.5));
+    assert_eq!(bpm_from_name("808 kick"), None);
+    assert_eq!(bpm_from_name("BPM test 3"), None);
+    let (lp, bpm) = demo_loop();
+    // Tempo from the name wins; drum words pick Beats mode.
+    let w = guess_warp("Drum loop 100 BPM", &lp).unwrap();
+    assert!(w.on && w.source_bpm == 100.0 && w.mode == ember_dsp::warp::WarpMode::Beats);
+    // No tempo in the name: detected, and the loop is whole bars long.
+    let w = guess_warp("my loop", &lp).unwrap();
+    assert!((w.source_bpm - bpm).abs() < 1.0, "detected {}", w.source_bpm);
+    assert_eq!(w.mode, ember_dsp::warp::WarpMode::Tonal);
+    // A one-shot stays as it is.
+    let shot = ember_dsp::sample::SampleData::mono(48000.0, vec![0.1; 24000]);
+    assert!(guess_warp("kick 120 bpm", &shot).is_none());
+    // Not whole bars: no guess.
+    let n = lp.frames() * 7 / 10;
+    let cut = ember_dsp::sample::SampleData { channels: 2, sample_rate: 48000.0, data: lp.data[..n * 2].to_vec() };
+    assert!(guess_warp("my loop", &cut).is_none());
+}

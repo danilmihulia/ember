@@ -188,6 +188,64 @@ pub struct ClipWarp {
     pub semitones: f32,
 }
 
+/// Tempo written in a file name: "Drums 90 BPM", "loop_140bpm", "keys-92-bpm".
+pub fn bpm_from_name(name: &str) -> Option<f32> {
+    let low = name.to_lowercase();
+    let b = low.as_bytes();
+    let mut i = 0;
+    while let Some(k) = low[i..].find("bpm").map(|k| k + i) {
+        // Digits right before "bpm" (skipping one separator).
+        let mut end = k;
+        while end > 0 && matches!(b[end - 1], b' ' | b'_' | b'-' | b'.') && k - end < 1 {
+            end -= 1;
+        }
+        let mut start = end;
+        while start > 0 && (b[start - 1].is_ascii_digit() || b[start - 1] == b'.') {
+            start -= 1;
+        }
+        if let Ok(v) = low[start..end].trim_matches('.').parse::<f32>() {
+            if (50.0..=220.0).contains(&v) {
+                return Some(v);
+            }
+        }
+        i = k + 3;
+    }
+    None
+}
+
+/// Warp settings for a freshly imported file: a loop (with a tempo in its name,
+/// or a detected tempo and a length of whole bars) follows the project tempo.
+/// One-shots and free audio get `None`.
+pub fn guess_warp(name: &str, data: &SampleData) -> Option<ClipWarp> {
+    let secs = data.frames() as f32 / data.sample_rate.max(1.0);
+    if secs < 1.0 {
+        return None;
+    }
+    let bpm = match bpm_from_name(name) {
+        Some(b) => b,
+        None => {
+            if secs > 40.0 {
+                return None; // a whole song or a vocal take: leave it alone
+            }
+            let b = ember_dsp::warp::detect_bpm(data)?;
+            // A loop is cut to whole bars at its own tempo.
+            let bars = secs * b / 240.0;
+            let fits = |bars: f32| bars >= 0.9 && (bars - bars.round()).abs() < 0.03 * bars.round().max(1.0);
+            if fits(bars) {
+                b
+            } else if fits(bars * 2.0) && b * 2.0 <= 220.0 {
+                b * 2.0
+            } else {
+                return None;
+            }
+        }
+    };
+    let low = name.to_lowercase();
+    let drums = ["drum", "beat", "perc", "break", "hat", "kick", "snare", "top", "groove", "clap"].iter().any(|w| low.contains(w));
+    let mode = if drums { ember_dsp::warp::WarpMode::Beats } else { ember_dsp::warp::WarpMode::Tonal };
+    Some(ClipWarp { on: true, mode, source_bpm: bpm, semitones: 0.0 })
+}
+
 impl Default for ClipWarp {
     fn default() -> Self {
         Self { on: false, mode: Default::default(), source_bpm: 0.0, semitones: 0.0 }
